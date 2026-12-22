@@ -1,0 +1,452 @@
+import os from 'os'
+import { join } from 'path'
+import { mkdtemp, readFile, rm } from 'fs/promises'
+import { getAgentRoles } from '../../src/scaffold/agentRoles.js'
+import { getSessionCommands } from '../../src/scaffold/sessionCommands.js'
+import { getBaseTemplates } from '../../src/scaffold/templates.js'
+import { generateAgentPrompts, generateAgentWrappers } from '../../src/scaffold/generator.js'
+import { SESSION_BEHAVIOR } from '../../src/state/progress.js'
+
+describe('leader prompt and session recipes', () => {
+  test('el líder permite los comandos de la receta activa', () => {
+    const leader = getAgentRoles().leader.prompt
+
+    expect(leader).toContain('active `/harness-*` recipe')
+    expect(leader).toContain('harness approve')
+    expect(leader).not.toContain(
+      'The only bash command permitted is `harness graphify-query`. Do not run any other bash commands.'
+    )
+  })
+
+  test('el bump no está prohibido: el agente puede proponerlo y ejecutarlo', () => {
+    const roles = getAgentRoles()
+
+    expect(roles.leader.prompt).not.toContain('Do not choose the bump')
+    expect(roles.leader.prompt).toContain('you may change the version')
+    expect(roles.discovery.prompt).not.toContain('No ejecutes bump')
+    expect(roles.discovery.prompt).toContain('cambio de versión')
+    expect(roles.reviewer.prompt).not.toContain('No ejecutes bump')
+    expect(roles.reviewer.prompt).toContain('No crees')
+    expect(roles.programador.prompt).not.toContain('must not execute it')
+    expect(roles.programador.prompt).toMatch(/project's version bump\s+command/)
+    expect(roles.implementer.prompt).not.toContain('must not execute it')
+    expect(roles.implementer.prompt).toMatch(/project's version bump\s+command/)
+  })
+
+  test('el cierre no prohíbe los comandos harness de la receta', () => {
+    const leader = getAgentRoles().leader.prompt
+
+    expect(leader).toContain('run harness commands outside the active `/harness-*` recipe')
+  })
+
+  test('toda open question se pregunta al humano y no se clasifica', () => {
+    const roles = getAgentRoles()
+
+    expect(roles.leader.prompt).toContain('only the leader may call `question`')
+    expect(roles.discovery.prompt).toContain('open_questions[]')
+    expect(roles.discovery.prompt).not.toContain('se pregunta al humano con `question`')
+    expect(roles.discovery.prompt).not.toContain('blocking: true|false')
+    expect(roles.discovery.prompt).toContain('exclusivo de los findings del reviewer')
+  })
+
+  test('CLI-OPEN-1/2: precedencia, reviewer scope y reporte externo como referencia', () => {
+    const roles = getAgentRoles()
+
+    expect(roles.leader.prompt).toContain('Role contract precedence')
+    expect(roles.reviewer.prompt).toContain('Role contract precedence')
+    expect(roles.reviewer.prompt).toContain('Review the files listed in `impl.files_modified` plus all declared docs')
+    expect(roles.reviewer.prompt).toContain('cannot be blocking')
+    expect(roles.leader.prompt).toContain('external report')
+    expect(SESSION_BEHAVIOR).toContain('Handoff contract')
+    expect(SESSION_BEHAVIOR).toContain('Reference (not requirements)')
+    expect(SESSION_BEHAVIOR).toContain('role contract wins')
+    expect(SESSION_BEHAVIOR).toContain('Design scope')
+  })
+
+  test('el líder y los roles declaran la frontera source/no-source y el estado durable', () => {
+    const roles = getAgentRoles()
+    expect(roles.leader.prompt).toContain('Source boundary')
+    expect(roles.leader.prompt).toContain('progress/<ticketId>/state.json')
+    expect(roles.leader.prompt).toContain('feature_list.json` is a local projection')
+    expect(roles.leader.prompt).toContain('.harness/tooling.json')
+    expect(roles.leader.prompt).toContain('harness regenerate-agents')
+    expect(roles.programador.prompt).toContain('Source boundary')
+    expect(roles.programador.prompt).toContain('progress/<featureId>/state.json')
+    expect(roles.reviewer.prompt).toContain('project.source_paths')
+    expect(roles.qa.prompt).toContain('progress/<featureId>/qa_approval.json')
+  })
+
+  test('el líder y las recetas no duplican PR en un cierre reanudado', () => {
+    const leader = getAgentRoles().leader.prompt
+    expect(leader).toContain('never launch another PR')
+    expect(leader).toContain('--resume-closure')
+    const run = getSessionCommands()['harness-run']
+    expect(run).toContain('--resume-closure')
+    expect(run).toContain('NO lances otro PR')
+    expect(run).toContain('harness doctor')
+  })
+
+  test('los prompts de Fase D documentan behavior, estados y contrato de check', () => {
+    const roles = getAgentRoles()
+    expect(roles.discovery.prompt).toContain('"id": "B1"')
+    expect(roles.discovery.prompt).toContain('statement')
+    expect(roles.programador.prompt).toContain('not_run')
+    expect(roles.programador.prompt).toContain('git diff --name-status')
+    expect(roles.qa.prompt).toContain('global')
+    expect(roles.qa.prompt).toContain('duplicate_intentional')
+    expect(roles.reviewer.prompt).toContain('R3.{n}')
+    const commands = getSessionCommands()
+    expect(commands['harness-docs']).toContain('behavior[]')
+    expect(commands['harness-tests']).toContain('not_run')
+  })
+
+  test('los prompts de Fase E documentan review, QA y contrato de check', () => {
+    const roles = getAgentRoles()
+    expect(roles.leader.prompt).toContain('Pipeline order')
+    expect(roles.leader.prompt).toContain('check defect')
+    expect(roles.qa.prompt).toContain('expected')
+    expect(roles.qa.prompt).toContain('cleanup')
+    expect(roles.qa.prompt).toContain('exclusive')
+    const commands = getSessionCommands()
+    expect(commands['harness-qa-validate']).toBeUndefined()
+    expect(commands['harness-tests']).toContain('check_defect')
+  })
+
+  test('PRYE9Q2-26: reglas transversales de prompts y MCP', () => {
+    const roles = getAgentRoles({
+      docContracts: {
+        'docs/lecciones.md': { maintainer: 'leader', readers: ['leader', 'qa', 'programador'], updateWhen: 'cambia una leccion medida' },
+        'docs/runbook.md': { maintainer: 'leader', readers: ['qa', 'programador', 'leader'], updateWhen: 'cambia el runbook' },
+      },
+    })
+    // B-01
+    expect(roles.discovery.prompt).toMatch(/applied_in[\s\S]*obligatorio y no vacío/i)
+    // B-03 ownership inyectado con rol real, no literal maintainer
+    expect(roles.discovery.prompt).toContain('## Doc ownership')
+    expect(roles.discovery.prompt).toContain('`docs/lecciones.md` → owner: `leader`')
+    expect(roles.discovery.prompt).toContain('nunca la palabra literal `maintainer`')
+    // B-04/B-05/B-07 QA
+    expect(roles.qa.prompt).toMatch(/live-\*.*sin probe ejecutado también requiere `probe_plan`/i)
+    expect(roles.qa.prompt).toMatch(/no\s+inventes valores universales/i)
+    expect(roles.qa.prompt).toContain('harness mcp call')
+    expect(roles.qa.prompt).toContain('harness qa-validate --probe')
+    // B-06 docs operativos declarados entran a qa/programador
+    expect(roles.qa.prompt).toContain('docs/runbook.md')
+    expect(roles.programador.prompt).toContain('docs/runbook.md')
+    // B-08/B-09 programador
+    expect(roles.programador.prompt).toMatch(/Verificación de símbolos\/tipos/)
+    expect(roles.programador.prompt).toMatch(/tests_run[\s\S]*1:1/i)
+    expect(roles.programador.prompt).toContain('manifiestos de dependencias')
+    // B-10 versionado alineado
+    expect(roles.reviewer.prompt).toContain('tag_current')
+    expect(roles.programador.prompt).toContain('tag_current')
+    // B-14/B-15/B-12
+    expect(roles.spec_author.prompt).toContain('specs.stale')
+    expect(roles.arquitecto.prompt).toContain('harness:arch-no-op')
+    expect(roles.programador.prompt).toContain('lessons')
+    expect(roles.reviewer.prompt).toContain('lessons')
+    expect(roles.leader.prompt).toContain('harness pause [TICKET-ID]')
+    // MCP block en roles técnicos, no leader
+    expect(roles.qa.prompt).toContain('## MCP tools — verificación read-only (cuando aplica)')
+    expect(roles.discovery.prompt).toContain('## MCP tools — verificación read-only (cuando aplica)')
+    expect(roles.leader.prompt).not.toContain('## MCP tools — verificación read-only (cuando aplica)')
+    expect(roles.qa.prompt).not.toContain('## MCP tools (optional)')
+    expect(roles.leader.prompt).toContain('mcp_catalog')
+    // B-13 reviewer scope ampliado
+    expect(roles.reviewer.prompt).toMatch(/declared docs/i)
+  })
+
+  test('PRYE9Q2-34: prompts corrigen inferencias ambiguas y documentan contratos nuevos', () => {
+    const roles = getAgentRoles()
+    const discovery = roles.discovery.prompt
+    expect(discovery).toContain('pending_owner')
+    expect(discovery).toContain('edge_cases')
+    expect(discovery).toContain('status: "pending"')
+    expect(discovery).toContain('harness:arch-resolutions')
+    expect(discovery).toContain('{{...}}')
+    expect(discovery).toContain('unverified')
+    expect(discovery).toContain('needs_human: false')
+    expect(discovery).toContain('confirm')
+
+    const qa = roles.qa.prompt
+    expect(qa).toContain('--self-test')
+    expect(qa).toContain('exit 79')
+    expect(qa).toContain('check_defect')
+    expect(qa).toMatch(/Prohibido\s+escribir checks[\s\S]*regex\/grep sobre tokens, comentarios/i)
+    expect(qa).toMatch(/no cuenta como cobertura verde aunque tenga `static_reason`/)
+    expect(qa).toContain('confirm')
+
+    const prog = roles.programador.prompt
+    expect(prog).not.toContain('más los tests\n  de `progress/<featureId>/qa_matrix.md`')
+    expect(prog).toContain('check_defect`/`instrument_suspect`/`not_run`')
+    expect(prog).toMatch(/no adaptes el producto ni los comentarios/i)
+    expect(prog).toContain('confirm')
+
+    const reviewer = roles.reviewer.prompt
+    expect(reviewer).toContain('mode: "full"')
+    expect(reviewer).toContain('delta_files` no vacío')
+    expect(reviewer).toContain('Verificación viva MCP')
+    expect(reviewer).toContain('confirm')
+
+    const architect = roles.arquitecto.prompt
+    expect(architect).toContain('harness:arch-resolutions')
+    expect(architect).toContain('confirm')
+
+    expect(roles.leader.prompt).toContain('harness base commit')
+    expect(roles.leader.prompt).toContain('arch-resolutions')
+  })
+
+  test('los prompts de Fase F documentan rama y progreso sin buffer', () => {
+    const roles = getAgentRoles()
+    expect(roles.leader.prompt).toContain('branch_source')
+    expect(roles.leader.prompt).toContain('heartbeat')
+    const commands = getSessionCommands()
+    for (const content of Object.values(commands)) {
+      expect(content).toContain('Select-Object -Last')
+      expect(content).toContain('--branch-source')
+    }
+    expect(commands['harness-start']).toContain('--branch-source')
+  })
+
+  test('los prompts de Fase G documentan métricas y manifiesto', () => {
+    const roles = getAgentRoles()
+    expect(roles.discovery.prompt).toContain('measured_at')
+    expect(roles.discovery.prompt).toContain('source')
+    expect(roles.leader.prompt).toContain('Measurable requirements')
+    expect(roles.leader.prompt).toContain('lockfile')
+  })
+
+  test('/harness-setup existe y aplica el plan con confirmación', () => {
+    const commands = getSessionCommands()
+    expect(commands['harness-setup']).toContain('harness setup --apply')
+    expect(commands['harness-setup']).toContain('harness setup --check')
+    expect(commands['harness-setup']).toContain('git rm --cached')
+    expect(commands['harness-setup']).toContain('feature_list.json')
+  })
+
+  test('las recetas ya no usan feature_list como estado autoritativo', () => {
+    const commands = getSessionCommands()
+    expect(commands['harness-start']).toContain('progress/<ticket>/state.json')
+    expect(commands['harness-docs']).toContain('progress/<ticket>/state.json')
+    expect(commands['harness-start']).not.toContain('`feature_list.json` + archivos de `progress/`')
+  })
+
+  test('las recetas que exigen gates siguen existiendo', () => {
+    const commands = getSessionCommands()
+
+    expect(commands['harness-docs']).toContain('harness approve docs')
+    expect(commands['harness-tests']).toContain('harness approve tests')
+  })
+
+  test('las recetas documentan las flags no interactivas', () => {
+    const commands = getSessionCommands()
+
+    expect(commands['harness-start']).toContain('--arch A|R|X')
+    expect(commands['harness-start']).toContain('--child <KEY>')
+    expect(commands['harness-start']).toContain('--planning H --proposals 1,2')
+    expect(commands['harness-docs']).toContain('--approve-matrix')
+    expect(commands['harness-tests']).toContain('--approve-matrix')
+    expect(commands['harness-tests']).not.toContain('--create-tcs y')
+  })
+
+  test('las recetas usan la ficha compacta y no piden volcar artefactos', () => {
+    const commands = getSessionCommands()
+    for (const [name, content] of Object.entries(commands)) {
+      if (name === 'harness-run') continue
+      expect(content).toContain('Un checkpoint es una decisión humana')
+      expect(content).toContain('no es el final del comando de sesión')
+      expect(content).toContain('Nunca pegues en el chat el contenido completo')
+      expect(content).not.toContain('COMPLETA')
+      expect(content).not.toContain('nada truncado')
+      expect(content).not.toContain('presenta la matriz COMPLETA')
+      expect(content).not.toContain('presenta el `.core.md` completo')
+    }
+    const run = commands['harness-run']
+    expect(run).toContain('Un checkpoint es una decisión humana')
+    expect(run).toContain('Nunca pegues en el chat el contenido completo')
+    expect(run).not.toContain('COMPLETA')
+    expect(run).not.toContain('nada truncado')
+    expect(commands['harness-docs']).toContain('No pegues la matriz ni la lista de')
+    expect(commands['harness-core-template']).toContain('No pegues el `.core.md` completo')
+  })
+
+  test('SESSION_BEHAVIOR tiene excepción explícita para checkpoints', () => {
+    expect(SESSION_BEHAVIOR).toContain('Exception — human checkpoints')
+    expect(SESSION_BEHAVIOR).toContain('A checkpoint is not the end of the session command')
+    expect(SESSION_BEHAVIOR).toContain('maximum 10 lines')
+  })
+
+  test('el líder recibe la misma regla de checkpoints', () => {
+    const leader = getAgentRoles().leader.prompt
+    expect(leader).toContain('## Human checkpoints')
+    expect(leader).toContain('do not dump the artifact')
+    expect(leader).toContain('open the OpenCode')
+    expect(leader).toContain('Never decide for the human')
+  })
+
+  test('/harness-run delega en el leader el rol del humano (salvo tests manuales)', () => {
+    const run = getSessionCommands()['harness-run']
+    const leader = getAgentRoles().leader.prompt
+
+    expect(run).toContain('harness run <ticket>')
+    expect(run).toContain('leader en el rol del humano')
+    expect(run).toContain('toma las decisiones que normalmente tomaría el humano')
+    expect(run).toContain('Única excepción: tests manuales')
+    expect(run).toContain('El humano ejecuta y confirma los tests manuales')
+    expect(run).toContain('no hay intervención humana')
+    expect(run).toContain('exit 3')
+    expect(run).toContain('Crea los TCs al aprobar la matriz')
+    expect(run).toContain('--approve-matrix')
+    expect(run).toContain('--manual-done --confirm-merge')
+    expect(run).toContain('spec review')
+    expect(run).toContain('/harness-docs` y `/harness-tests`')
+    expect(run).toContain('No uses `question` para decisiones que el leader ya puede tomar')
+    expect(run).not.toContain('**Autoaprueba la matriz QA**')
+    expect(leader).toContain('## /harness-run — leader en rol humano')
+    expect(leader).toContain('esta sección aplica **únicamente cuando la receta activa es `/harness-run`**')
+    expect(leader).toContain('En `/harness-run`, **vos tomás el lugar del humano**')
+    expect(leader).toContain('Única excepción: tests manuales')
+    expect(leader).toContain('no los ejecuta ni los marca como hechos')
+    // El cambio de /harness-run no debe filtrarse a las recetas humanas.
+    for (const name of ['harness-start', 'harness-docs', 'harness-tests', 'harness-fail', 'harness-setup', 'harness-core-template']) {
+      expect(run).not.toContain(`"${name}"`)
+      const content = getSessionCommands()[name]
+      expect(content).not.toContain('leader en el rol del humano')
+      expect(content).not.toContain('toma las decisiones que normalmente tomaría el humano')
+      expect(content).toContain('Un checkpoint es una decisión humana')
+      expect(content).toContain('Nunca decidas por el humano')
+    }
+  })
+
+  test('AGENTS.md y CLAUDE.md incluyen al líder', () => {
+    const templates = getBaseTemplates('PROJ')
+
+    expect(templates['AGENTS.md']).toContain('@.harness/agents/prompts/leader.md')
+    expect(templates['CLAUDE.md']).toContain('@.harness/agents/prompts/leader.md')
+  })
+
+  test('arquitecto edita architecture.md y arch_diff.md es racional', () => {
+    const prompt = getAgentRoles().arquitecto.prompt
+
+    expect(prompt).toContain('edit `docs/architecture.md` directly')
+    expect(prompt).toContain('does not apply a patch')
+    expect(prompt).toContain('arch_diff.md')
+    expect(prompt).not.toContain('One diff = one section')
+  })
+
+  test('QA consolida por artefacto y no genera scripts ni sondea el entorno', () => {
+    const roles = getAgentRoles()
+    const qa = roles.qa
+
+    expect(qa.tools).toContain('Bash')
+    expect(qa.prompt).toContain('harness qa-validate')
+    expect(qa.prompt).toContain('Autoría y consolidación')
+    expect(qa.prompt).toContain('Fase 1 — Crear por artefacto/flujo')
+    expect(qa.prompt).toContain('Fase 2 — Autoconsolidar antes de escribir')
+    expect(qa.prompt).toContain('test por artefacto/flujo')
+    expect(qa.prompt).toContain('Máximo 3 tests automatizados')
+    expect(qa.prompt).toContain('"artifact"')
+    expect(qa.prompt).toContain('"covers"')
+    expect(qa.prompt).toContain('`checks`')
+    expect(qa.prompt).toContain('Never create a script to write the matrix')
+    expect(qa.prompt).toContain('No corras la suite directa')
+    expect(qa.prompt).toContain('La certificación autoritativa sigue siendo Gate 2')
+    expect(qa.prompt).toContain('check_defect')
+    expect(qa.prompt).toContain('Read sigue permitida')
+    expect(qa.prompt).not.toContain('This role cannot read')
+    expect(qa.prompt).toContain('Write only `qa_matrix.json`')
+    expect(qa.prompt).toContain('text fallback is only for manual tests')
+    expect(qa.prompt).not.toContain('qa_matrix.md` directly')
+  })
+
+  test('spec_author documenta el formato que valida Gate 1', () => {
+    const prompt = getAgentRoles().spec_author.prompt
+
+    expect(prompt).toContain('Formato obligatorio')
+    expect(prompt).toContain('R{n}.{m}')
+    expect(prompt).toContain('no tocar')
+    expect(prompt).toContain('(traza: R{n})')
+  })
+
+  test('los prompts no contienen mojibake', () => {
+    const all = Object.values(getAgentRoles()).map(role => role.prompt).join('\n')
+    for (const bad of ['seg?n', 'arquitect?nicas', 'por qu?', 'm?quina', 'v?lido']) {
+      expect(all).not.toContain(bad)
+    }
+  })
+
+  test('Claude Code wrappers y prompts se generan desde los roles actuales', async () => {
+    const cwd = await mkdtemp(join(os.tmpdir(), 'harness-claude-'))
+    try {
+      const roles = getAgentRoles()
+      await generateAgentPrompts(cwd, roles, true)
+      await generateAgentWrappers(cwd, roles, true)
+
+      for (const [name, role] of Object.entries(roles)) {
+        const wrapper = await readFile(join(cwd, '.claude', 'agents', `${name}.md`), 'utf8')
+        expect(wrapper).toContain(`name: ${name}`)
+        expect(wrapper).toContain(`@.harness/agents/prompts/${name}.md`)
+        expect(wrapper).not.toMatch(/^model:/m)
+
+        const prompt = await readFile(join(cwd, '.harness', 'agents', 'prompts', `${name}.md`), 'utf8')
+        expect(prompt).toBe(role.prompt)
+      }
+
+      const qa = await readFile(join(cwd, '.harness', 'agents', 'prompts', 'qa.md'), 'utf8')
+      const arquitecto = await readFile(join(cwd, '.harness', 'agents', 'prompts', 'arquitecto.md'), 'utf8')
+      expect(qa).toContain('Test names are immutable')
+      expect(arquitecto).toContain('does not apply a patch')
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  })
+
+  test('los roles reciben los docs del proyecto que crea el scaffold', () => {
+    const roles = getAgentRoles()
+
+    expect(roles.leader.prompt).toContain('docs/conventions.md')
+    expect(roles.discovery.prompt).toContain('docs/conventions.md')
+    expect(roles.qa.prompt).toContain('docs/verification.md')
+    expect(roles.programador.prompt).toContain('docs/specs.md')
+    expect(roles.reviewer.prompt).toContain('docs/verification.md')
+    expect(roles.leader.prompt).toContain('docs/lecciones.md')
+  })
+
+  test('contextDocs permite declarar documentos propios del proyecto', () => {
+    const roles = getAgentRoles({ contextDocs: ['docs/custom.md'] })
+    expect(roles.discovery.prompt).toContain('docs/custom.md')
+    expect(roles.discovery.prompt).not.toContain('- Read: `docs/specs.md`')
+  })
+
+  test('core review y doc impact aparecen en los roles con autoridad', () => {
+    const roles = getAgentRoles()
+    for (const role of ['discovery', 'arquitecto', 'programador', 'implementer', 'qa', 'reviewer', 'leader']) {
+      expect(roles[role].prompt).toContain('core')
+    }
+    expect(roles.discovery.prompt).toContain('core_candidates')
+    expect(roles.arquitecto.prompt).toContain('harness:core-review')
+    expect(roles.programador.prompt).toContain('core-template --output')
+    expect(roles.programador.prompt).toContain('doc_impact')
+    expect(roles.qa.prompt).toContain('verification authority')
+    expect(roles.qa.prompt).toContain('result_kind')
+    expect(roles.qa.prompt).toContain('--check')
+    expect(roles.reviewer.prompt).toContain('Core review verification')
+    expect(roles.reviewer.prompt).toContain('object: docs')
+    expect(roles.leader.prompt).toContain('Core review y docs')
+  })
+
+  test('no se ofrece pattern como categoría de core', () => {
+    const roles = getAgentRoles()
+    expect(roles.programador.prompt).not.toContain('component|decision|pattern')
+    expect(roles.programador.prompt).not.toContain('pattern|lesson')
+  })
+
+  test('el flujo de tests no promete el aviso de ausencia R18.13', () => {
+    const commands = getSessionCommands()
+    const tests = commands['harness-tests']
+    expect(tests).toContain('core_review')
+    expect(tests).not.toContain('advirtió su ausencia')
+    expect(commands['harness-fail']).toContain('core_candidates')
+    expect(commands['harness-core-template']).toContain('--output')
+  })
+})

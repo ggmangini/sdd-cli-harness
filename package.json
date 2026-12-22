@@ -1,0 +1,45 @@
+{
+  "name": "harness-sdd-cli",
+  "version": "1.55.2",
+  "description": "Deterministic orchestrator for Spec Driven Development with Jira and GitHub integration",
+  "type": "module",
+  "bin": {
+    "harness": "./bin/harness.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "test:all": "node scripts/test-all.js",
+    "test:integration": "node tests/integration_v1.js",
+    "test:e2e": "node --experimental-vm-modules node_modules/jest/bin/jest.js tests/e2e"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.29.0",
+    "@octokit/rest": "^20.1.1",
+    "axios": "^1.7.2",
+    "chalk": "^5.3.0",
+    "chromadb": "^1.9.2",
+    "commander": "^12.1.0",
+    "fs-extra": "^11.2.0",
+    "inquirer": "^10.1.0",
+    "node-ssh": "^13.2.0",
+    "ora": "^8.0.1",
+    "simple-git": "^3.25.0",
+    "systeminformation": "^5.22.11",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0"
+  },
+  "keywords": [
+    "jira",
+    "sdd",
+    "cli",
+    "harness",
+    "orchestrator",
+    "spec-driven"
+  ],
+  "license": "MIT"
+}
