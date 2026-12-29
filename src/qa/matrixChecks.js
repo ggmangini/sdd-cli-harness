@@ -11,6 +11,7 @@ import { inferCheckType } from './checkType.js'
 import { appendTimeoutSamples } from './timeouts.js'
 import { callMcpTool } from '../mcp/broker.js'
 import { isEffectivelyReadOnly } from './checkEffects.js'
+import { instrumentFailureSignature } from './instrumentFailure.js'
 import { stableStringify } from '../config/normalize.js'
 import {
   resolveExecutionBudget,
@@ -542,6 +543,11 @@ export async function runMatrixChecks(qaMatrix, cwd = process.cwd(), options = {
   const derivedEvidence = planOptions.evidence
   const skipNames = new Set(planOptions.skipNames)
   const instrumentSuspect = new Set(options.instrumentSuspectCommands ?? [])
+  // CLI-9: fast-fail de errores de instrumento (sintaxis/tipo SQL) repetidos.
+  const failFastInstrument = options.failFastInstrument !== undefined
+    ? options.failFastInstrument !== false
+    : (options.execution?.fail_fast_instrument !== false)
+  const instrumentFailedCommands = new Map()
   const blocks = groupIntoBlocks(withCheck, budget)
 
   let failed = 0
@@ -853,9 +859,17 @@ export async function runMatrixChecks(qaMatrix, cwd = process.cwd(), options = {
           queueTimedOut: res.queueTimedOut,
         })
         const cause = summarizeCheckOutput(res.output)
+        const instrumentSig = failFastInstrument ? instrumentFailureSignature(res.output) : null
         // Si el check ya falló en la validación pre-implementación, el
         // producto no puede ser el culpable: es defecto de instrumento.
-        if (instrumentSuspect.has(cmd)) {
+        if (instrumentSig) {
+          instrumentFailedCommands.set(cmd, instrumentSig)
+          outcome = defectOutcome({
+            command: cmd,
+            error: `check defect de instrumento (${instrumentSig}): ` +
+              `código ${res.code}${cause ? `: ${cause}` : ''} - ${cmd}`,
+          })
+        } else if (instrumentSuspect.has(cmd)) {
           outcome = defectOutcome({
             command: cmd,
             error: `falló en validación pre-implementación (no se atribuye al producto): ` +
@@ -912,6 +926,15 @@ export async function runMatrixChecks(qaMatrix, cwd = process.cwd(), options = {
   async function executeEntry({ test, entry, name, suffix, type }) {
     const cmd = entry.command
     if (!cmd) return runCommand({ test, entry, name, suffix, type })
+    if (failFastInstrument && instrumentFailedCommands.has(cmd)) {
+      const sig = instrumentFailedCommands.get(cmd)
+      const reason = `fast-fail instrumento (${sig}): el mismo comando ya falló como check_defect`
+      console.log(`      ⏭ ${reason}`)
+      return {
+        status: 'not_run', command: cmd, reason,
+        checkResult: { command: cmd, status: 'not_run', reason },
+      }
+    }
     // Live y mutating no se deduplican a ciegas: el estado externo/efectos
     // pueden hacer que el mismo comando no sea equivalente entre TCs.
     const noDedupe = entry.mutates === true || entry.requiresClean === true ||
@@ -1041,6 +1064,26 @@ export async function runMatrixChecks(qaMatrix, cwd = process.cwd(), options = {
       }).timeout_ms
       const preResult = await runShellCommand(pre.command, cwd, preTimeout ?? test?.timeout_ms ?? null, options.env, options.shell)
       if (preResult.code !== 0) {
+        const preSig = failFastInstrument ? instrumentFailureSignature(preResult.output) : null
+        if (preSig) {
+          const detail = `check defect de instrumento en precondition (${preSig}): ` +
+            `${summarizeCheckOutput(preResult.output) || pre.command} - ${pre.command}`
+          instrumentFailedCommands.set(pre.command, preSig)
+          failed++
+          checkDefects++
+          errors.push(`matrix check "${name}" check defect: ${detail}`)
+          issues.push({
+            check: name, command: pre.command, file: null, line: null, column: null,
+            error: detail, kind: 'check_defect',
+          })
+          failedTests.push({ name, error: detail, kind: 'check_defect' })
+          results.push({
+            check: name, status: 'check_defect', checks: [], error: detail,
+            exclusive: exclusiveCommands, __order: order,
+          })
+          console.log(`      ⏭ check defect (precondition): ${detail}`)
+          return
+        }
         const reason = pre.reason || summarizeCheckOutput(preResult.output) || 'precondición no cumplida'
         notRun.push({ name, reason, command: pre.command, kind: 'not_run' })
         results.push({ check: name, status: 'not_run', reason, checks: [], exclusive: exclusiveCommands, __order: order })

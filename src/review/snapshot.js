@@ -1,7 +1,7 @@
 import fsExtra from 'fs-extra'
 import { join } from 'path'
 import { createHash } from 'crypto'
-import { reviewScopeHash, reviewScopeEntries } from '../qa/reviewScope.js'
+import { reviewScopeHash, reviewScopeEntries, implProductContract } from '../qa/reviewScope.js'
 
 const { readFile, writeFile, ensureDir } = fsExtra
 
@@ -12,18 +12,12 @@ export function reviewSnapshotPath(featureId, cwd = process.cwd()) {
   return join(cwd, 'progress', featureId, 'review_input.json')
 }
 
-function normalize(json) {
-  if (!json || typeof json !== 'object' || Array.isArray(json)) return null
-  const { artifacts, ...contract } = json
-  return contract
-}
-
 export async function implReviewHash(featureId, cwd = process.cwd()) {
   const file = join(cwd, 'progress', featureId, 'impl.json')
   try {
     const raw = await readFile(file, 'utf8')
     const obj = JSON.parse(raw.replace(/^\uFEFF/, ''))
-    const contract = normalize(obj)
+    const contract = implProductContract(obj)
     if (contract) {
       return createHash('sha256').update(JSON.stringify(contract)).digest('hex')
     }

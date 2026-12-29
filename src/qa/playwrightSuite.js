@@ -14,6 +14,160 @@ const NULL_MATCHERS = new Set([
   'toBeNull', 'toBeUndefined', 'toBeDefined', 'toBeTruthy', 'toBeFalsy',
 ])
 
+function globToRegExp(pattern) {
+  let source = ''
+  const text = String(pattern ?? '').replace(/\\/g, '/')
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '*') {
+      if (text[i + 1] === '*') {
+        source += '.*'
+        i++
+        if (text[i + 1] === '/') {
+          source += '/?'
+          i++
+        }
+      } else {
+        source += '[^/]*'
+      }
+    } else if (ch === '?') {
+      source += '[^/]'
+    } else if ('\\^$+?.()|{}[]'.includes(ch)) {
+      source += `\\${ch}`
+    } else {
+      source += ch
+    }
+  }
+  return new RegExp(`^${source}$`)
+}
+
+function stripJsComments(text) {
+  const src = String(text ?? '')
+  let out = ''
+  let quote = null
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]
+    if (quote) {
+      out += ch
+      if (ch === '\\') {
+        if (i + 1 < src.length) out += src[++i]
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === "'" || ch === '"' || ch === '`') { quote = ch; out += ch; continue }
+    if (ch === '/' && src[i + 1] === '/') {
+      i += 2
+      while (i < src.length && src[i] !== '\n') i++
+      if (i < src.length) out += '\n'
+      continue
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      i += 2
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++
+      i++
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+function extractTestMatchPatterns(text) {
+  // Recortar comentarios respetando strings: los globs contienen `/**/`.
+  const src = stripJsComments(String(text ?? ''))
+  const key = src.match(/testMatch\s*:\s*/)
+  if (!key) return null
+  const start = key.index + key[0].length
+  const rest = src.slice(start)
+  const first = rest[0]
+  if (first === '[') {
+    let depth = 0
+    let quote = null
+    let end = -1
+    for (let i = 0; i < rest.length; i++) {
+      const ch = rest[i]
+      if (quote) {
+        if (ch === '\\') { i++; continue }
+        if (ch === quote) quote = null
+        continue
+      }
+      if (ch === "'" || ch === '"' || ch === '`') { quote = ch; continue }
+      if (ch === '[') depth++
+      else if (ch === ']') {
+        depth--
+        if (depth === 0) { end = i; break }
+      }
+    }
+    const body = end === -1 ? rest : rest.slice(0, end + 1)
+    const patterns = []
+    for (const m of body.matchAll(/(['"`])((?:\\.|(?!\1)[\s\S])*?)\1/g)) {
+      patterns.push(m[2].replace(/\\'/g, "'").replace(/\\"/g, '"'))
+    }
+    return patterns
+  }
+  if (first === "'" || first === '"' || first === '`') {
+    const literal = rest.match(/^(['"`])((?:\\.|(?!\1)[\s\S])*?)\1/)
+    return literal ? [literal[2]] : []
+  }
+  if (first === '/') {
+    const regex = rest.match(/^\/[\s\S]+?\/[a-z]*/i)
+    return regex ? [regex[0]] : []
+  }
+  return []
+}
+
+function patternMatches(pattern, relPath) {
+  if (String(pattern).startsWith('/')) {
+    const m = String(pattern).match(/^\/([\s\S]+)\/[a-z]*$/i)
+    if (!m) return false
+    try { return new RegExp(m[1], 'i').test(relPath) } catch { return false }
+  }
+  try { return globToRegExp(pattern).test(relPath) } catch { return false }
+}
+
+// CLI-3 / P-4: Gate 2 valida que playwright.config.* descubra la suite del
+// ticket. Acepta el literal del ticket o un glob general de progress.
+export async function validatePlaywrightTestMatch(featureId, cwd = process.cwd()) {
+  let configFile = null
+  for (const name of ['playwright.config.ts', 'playwright.config.js', 'playwright.config.mjs', 'playwright.config.cjs']) {
+    const file = join(cwd, name)
+    if (await pathExists(file)) { configFile = file; break }
+  }
+  const samplePaths = [
+    `progress/${featureId}/playwright/matrix.spec.ts`,
+    `progress/${featureId}/playwright/nested/matrix.spec.ts`,
+  ]
+  const hint = `testMatch de playwright.config no descubre progress/${featureId}/playwright/**/*.spec.ts. ` +
+    `Agrega 'progress/${featureId}/playwright/**/*.spec.ts' a testMatch (o usa el glob general ` +
+    "'progress/*/playwright/**/*.spec.ts') y re-corre Gate 2."
+  if (!configFile) {
+    return { ok: false, hint: `No se encontró playwright.config.* en la raíz del proyecto. ${hint}` }
+  }
+  const text = await readFile(configFile, 'utf8').catch(() => '')
+  const patterns = extractTestMatchPatterns(text)
+  if (patterns === null) {
+    // Sin testMatch explícito, Playwright usa el default (**/*.spec.ts) y
+    // descubre la suite si testDir no la excluye.
+    const testDirMatch = text.match(/testDir\s*:\s*(['"`])([^'"`]+)\1/)
+    const testDir = (testDirMatch?.[2] ?? '.').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '')
+    const covered = !testDir || testDir === '.' || `progress/${featureId}/playwright`.startsWith(testDir)
+    return covered ? { ok: true } : { ok: false, hint: `testDir='${testDir}' excluye la suite. ${hint}` }
+  }
+  if (patterns.length === 0) return { ok: false, hint }
+  // Si la suite ya existe, validar sus archivos reales; si no, muestras.
+  const dir = join(cwd, 'progress', featureId, 'playwright')
+  const actual = await listSpecFiles(dir)
+  const rels = actual.length > 0
+    ? actual.map(file => relative(cwd, file).replace(/\\/g, '/'))
+    : samplePaths
+  const uncovered = rels.filter(rel => !patterns.some(pattern => patternMatches(pattern, rel)))
+  return uncovered.length === 0
+    ? { ok: true }
+    : { ok: false, hint: `${hint} Sin cobertura: ${uncovered[0]}.`, patterns }
+}
+
 export function isUiAutomatedTest(test = {}) {
   if (test?.ui === true) return true
   const labels = Array.isArray(test?.granularity) ? test.granularity : []

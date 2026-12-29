@@ -9,6 +9,7 @@ import { docContractsSync } from './doc-contracts-sync.js'
 import { tcResultContract } from './tc-result-contract.js'
 import { graphifyLegacyMetadata } from './graphify-legacy-metadata.js'
 import { qaTokenEnvDefault } from './qa-token-env-default.js'
+import { qaPhaseReorder } from './qa-phase-reorder.js'
 
 const { ensureDir, pathExists, readFile, writeFile } = fsExtra
 
@@ -26,6 +27,7 @@ const MIGRATIONS = [
   tcResultContract,
   graphifyLegacyMetadata,
   qaTokenEnvDefault,
+  qaPhaseReorder,
 ]
 
 export function listMigrations() {

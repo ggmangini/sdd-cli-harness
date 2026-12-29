@@ -13,7 +13,7 @@ import { checkPlaywrightSuite } from '../qa/playwrightSuite.js'
 import { loadProjectBoundary, gitIgnoredPaths, filterDeclaredPaths } from '../project/scope.js'
 import { blockingFindings, riskFindings, formatFinding, normalizeFindings, reviewScopeIssues, limitations } from '../qa/reviewFindings.js'
 import { changedPathsForTicket } from '../git/changedFiles.js'
-import { ensureTicketState, recordGateApproval, recordGateFailure } from '../state/ticketState.js'
+import { ensureTicketState, recordGateApproval, recordGateFailure, readTicketState } from '../state/ticketState.js'
 import { appendDefect, readDefects, openDefects } from '../state/defects.js'
 import { gateEvidenceIssues } from '../qa/gateEvidence.js'
 
@@ -41,16 +41,19 @@ export async function checkDocsGate(featureId, cwd = process.cwd()) {
     required.map(file => readFile(join(specsDir, file), 'utf8'))
   )
   const feature = await getByJiraId(featureId, cwd).catch(() => null)
+  const discovery = await readFile(join(cwd, 'progress', featureId, 'discovery.json'), 'utf8')
+    .then(text => JSON.parse(text.replace(/^\uFEFF/, '')))
+    .catch(() => null)
+  const ticketStateForSpecs = await readTicketState(featureId, cwd).catch(() => null)
+  const readOnly = discovery?.read_only === true || ticketStateForSpecs?.discovery?.read_only === true
   const errors = validateSpecs({
     requirements,
     design,
     tasks,
     enforceMeasurable: feature?.status !== 'done',
     cwd,
+    readOnly,
   })
-  const discovery = await readFile(join(cwd, 'progress', featureId, 'discovery.json'), 'utf8')
-    .then(text => JSON.parse(text.replace(/^\uFEFF/, '')))
-    .catch(() => null)
   if (Array.isArray(discovery?.reuse) && discovery.reuse.length > 0 && !/^##\s+Reuse plan\b/im.test(design)) {
     errors.push('design.md: falta "## Reuse plan" porque discovery declara decisiones de reutilización/refactor.')
   }
@@ -86,6 +89,47 @@ export async function checkDocsGate(featureId, cwd = process.cwd()) {
 }
 
 // ─── Gate 2: Tests ────────────────────────────────────────────────────────────
+
+// P-5: aviso no bloqueante cuando el ticket toca un sistema con MCP
+// configurado y el impl no registra evidencia MCP ni un fallback en `notes`.
+export function mcpEvidenceWarnings({ impl = {}, discovery = null, config = {}, ticketText = '' } = {}) {
+  const servers = Object.keys(config?.mcp?.servers ?? {}).map(name => String(name).trim()).filter(Boolean)
+  if (servers.length === 0) return []
+  const evidence = Array.isArray(impl?.mcp_evidence) ? impl.mcp_evidence : []
+  if (evidence.length > 0) return []
+  const notes = String(impl?.notes ?? '').trim()
+  if (notes) return []
+  const haystack = `${ticketText ?? ''}\n${JSON.stringify(discovery ?? {})}`.toLowerCase()
+  const touched = servers.filter(server => haystack.includes(server.toLowerCase()))
+  if (touched.length === 0) return []
+  return [
+    `MCP configurado (${touched.join(', ')}) y el ticket/discovery toca ese sistema, pero ` +
+    'impl.json no declara `mcp_evidence[]` ni `no_mcp_reason` en `notes`. ' +
+    'Registrá `{ server, tool, summary, result_hash }` de la verificación read-only o el motivo/fallback en `notes` (P-5).',
+  ]
+}
+
+// D3: en modo post-impl `tests_run` se deriva 1:1 de la matriz + evidencia de
+// QA, en lugar de exigirla al programador. `evidence` = check_evidence de QA.
+export function deriveTestsRunFromEvidence(qaMatrix = {}, evidence = {}) {
+  const automated = Array.isArray(qaMatrix?.automated_tests) ? qaMatrix.automated_tests : []
+  return automated.map(test => {
+    const name = String(test?.name ?? '').trim()
+    const ev = evidence?.[name]
+    const status = ev?.status === 'passed'
+      ? 'passed'
+      : ev?.status === 'failed'
+        ? 'failed'
+        : 'not_run'
+    const entry = {
+      name,
+      status,
+      jira_test_case_id: test?.jira_test_case_id ?? test?.tc_id ?? null,
+    }
+    if (ev?.reason) entry.reason = String(ev.reason)
+    return entry
+  })
+}
 
 // Puro: tests automatizados de la matriz que el programador no declaró en
 // impl.tests_run. Manuales no se exigen aquí (se validan en Jira).
@@ -129,6 +173,7 @@ export async function checkTestsGate(featureId, cwd = process.cwd(), options = {
 
   const automated = Array.isArray(qaJson?.automated_tests) ? qaJson.automated_tests : []
   const manual = Array.isArray(qaJson?.manual_tests) ? qaJson.manual_tests : []
+  const warnings = []
 
   const requirements = await readFile(
     join(cwd, 'progress', featureId, 'specs', 'requirements.md'),
@@ -138,6 +183,7 @@ export async function checkTestsGate(featureId, cwd = process.cwd(), options = {
     requirements,
     contractMode: options.contractMode ?? 'legacy',
     execution: options.execution ?? null,
+    postImplMatrix: options.postImplMatrix === true,
   })
   if (matrixErrors.length > 0) {
     return { passed: false, errors: matrixErrors }
@@ -247,14 +293,26 @@ export async function checkTestsGate(featureId, cwd = process.cwd(), options = {
     }
   }
 
-  const missingDeclared = missingAutomatedDeclarations(qaJson, implValidation.data)
-  if (missingDeclared.length > 0) {
-    return {
-      passed: false,
-      errors: [
-        `progress/${featureId}/impl.json no declara todos los tests automatizados de la matriz: ${missingDeclared.join(', ')}.`,
-        'Reconcilia la matriz completa en impl.tests_run antes de Gate 2 (no solo los tests que fallaron).',
-      ],
+  const postImplMatrix = options.postImplMatrix === true
+  let derivedTestsRun = null
+  if (postImplMatrix) {
+    const legacyRuns = Array.isArray(implValidation.data.tests_run) ? implValidation.data.tests_run : []
+    if (legacyRuns.length > 0) {
+      warnings.push(
+        'impl.tests_run legacy presente: se acepta con warning; Gate 2 deriva tests_run 1:1 de la evidencia de QA (D3).'
+      )
+    }
+    derivedTestsRun = deriveTestsRunFromEvidence(qaJson, options.qaEvidence ?? {})
+  } else {
+    const missingDeclared = missingAutomatedDeclarations(qaJson, implValidation.data)
+    if (missingDeclared.length > 0) {
+      return {
+        passed: false,
+        errors: [
+          `progress/${featureId}/impl.json no declara todos los tests automatizados de la matriz: ${missingDeclared.join(', ')}.`,
+          'Reconcilia la matriz completa en impl.tests_run antes de Gate 2 (no solo los tests que fallaron).',
+        ],
+      }
     }
   }
 
@@ -336,7 +394,33 @@ export async function checkTestsGate(featureId, cwd = process.cwd(), options = {
     }
   }
 
-  return { passed: true, errors: [] }
+  // P-5: aviso (no bloqueante) de evidencia MCP cuando el ticket toca un
+  // sistema con servidor MCP configurado.
+  {
+    const config = await readFile(join(cwd, 'harness.config.json'), 'utf8')
+      .then(text => JSON.parse(text.replace(/^\uFEFF/, '')))
+      .catch(() => null)
+    if (config?.mcp?.servers && Object.keys(config.mcp.servers).length > 0) {
+      const discovery = await readFile(join(cwd, 'progress', featureId, 'discovery.json'), 'utf8')
+        .then(text => JSON.parse(text.replace(/^\uFEFF/, '')))
+        .catch(() => null)
+      const discoveryMd = await readFile(join(cwd, 'progress', featureId, 'discovery.md'), 'utf8').catch(() => '')
+      const feature = await getByJiraId(featureId, cwd).catch(() => null)
+      warnings.push(...mcpEvidenceWarnings({
+        impl: implValidation.data,
+        discovery: { ...(discovery ?? {}), md: discoveryMd },
+        config,
+        ticketText: `${feature?.name ?? ''} ${feature?.summary ?? ''}`,
+      }))
+    }
+  }
+
+  return {
+    passed: true,
+    errors: [],
+    warnings,
+    ...(derivedTestsRun ? { derived_tests_run: derivedTestsRun } : {}),
+  }
 }
 
 // ─── Gate 3: Merge ────────────────────────────────────────────────────────────

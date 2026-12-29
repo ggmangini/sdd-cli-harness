@@ -44,4 +44,43 @@ describe('review snapshot', () => {
       expect(await reviewIsCurrent('P-1', dir)).toBe(false)
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
+
+  test('CLI-2: cambiar sólo evidencia (tests_run/gates/open_questions/artifacts) no invalida el review', async () => {
+    const dir = makeDir()
+    try {
+      await writeReviewSnapshot('P-1', dir)
+      writeFileSync(join(dir, 'progress', 'P-1', 'review.json'), JSON.stringify({
+        feature: 'P-1', approved: true, findings: [],
+      }))
+      const implFile = join(dir, 'progress', 'P-1', 'impl.json')
+      writeFileSync(implFile, JSON.stringify({
+        feature: 'P-1',
+        files_modified: ['src/a.js'],
+        tests_run: [{ name: 'AT-1', status: 'failed' }],
+        gates: [{ command: 'npm test', status: 'failed' }],
+        open_questions: [{ id: 'Q1' }],
+        artifacts: ['progress/P-1/out.log'],
+      }))
+      expect(await reviewIsCurrent('P-1', dir)).toBe(true)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  test('CLI-2: cambiar un archivo de producto como playwright.config.ts sí invalida el review', async () => {
+    const dir = makeDir()
+    try {
+      writeFileSync(join(dir, 'playwright.config.ts'), "testMatch: []\n")
+      writeFileSync(join(dir, 'progress', 'P-1', 'impl.json'), JSON.stringify({
+        feature: 'P-1',
+        files_modified: ['src/a.js', 'playwright.config.ts'],
+        tests_run: [],
+      }))
+      await writeReviewSnapshot('P-1', dir)
+      writeFileSync(join(dir, 'progress', 'P-1', 'review.json'), JSON.stringify({
+        feature: 'P-1', approved: true, findings: [],
+      }))
+      expect(await reviewIsCurrent('P-1', dir)).toBe(true)
+      writeFileSync(join(dir, 'playwright.config.ts'), "testMatch: ['progress/P-1/playwright/**/*.spec.ts']\n")
+      expect(await reviewIsCurrent('P-1', dir)).toBe(false)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
 })

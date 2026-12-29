@@ -5,6 +5,7 @@ import {
   checkPlaywrightSuite,
   playwrightSuiteHash,
   uiAutomatedTests,
+  validatePlaywrightTestMatch,
 } from '../../src/qa/playwrightSuite.js'
 
 const uiMatrix = {
@@ -39,6 +40,20 @@ describe('suite Playwright - dueño QA, cuerpo real y hash aprobado', () => {
     await writeFile(file, source, 'utf8')
     return file
   }
+
+  test('CLI-3/P-4: valida que testMatch descubra la suite del ticket', async () => {
+    const writeConfig = text => writeFile(join(cwd, 'playwright.config.ts'), text, 'utf8')
+    await writeConfig(`export default { testMatch: ['progress/OTRO/playwright/**/*.spec.ts'] }\n`)
+    const missing = await validatePlaywrightTestMatch('PROJ-1', cwd)
+    expect(missing.ok).toBe(false)
+    expect(missing.hint).toContain('testMatch')
+
+    await writeConfig(`export default { testMatch: [\n  'progress/OTRO/playwright/**/*.spec.ts',\n  'progress/PROJ-1/playwright/**/*.spec.ts',\n] }\n`)
+    expect((await validatePlaywrightTestMatch('PROJ-1', cwd)).ok).toBe(true)
+
+    await writeConfig(`export default { testMatch: 'progress/*/playwright/**/*.spec.ts' }\n`)
+    expect((await validatePlaywrightTestMatch('PROJ-1', cwd)).ok).toBe(true)
+  })
 
   test('detecta tests automatizados de UI por ui o granularity', () => {
     expect(uiAutomatedTests(uiMatrix)).toHaveLength(1)

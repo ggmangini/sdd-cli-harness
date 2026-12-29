@@ -295,7 +295,8 @@ describe('leader prompt and session recipes', () => {
     expect(run).toContain('El humano ejecuta y confirma los tests manuales')
     expect(run).toContain('no hay intervención humana')
     expect(run).toContain('exit 3')
-    expect(run).toContain('Crea los TCs al aprobar la matriz')
+    expect(run).toContain('los TCs se reconcilian en Gate 2')
+    expect(run).not.toContain('Crea los TCs al aprobar la matriz (Gate 1)')
     expect(run).toContain('--approve-matrix')
     expect(run).toContain('--manual-done --confirm-merge')
     expect(run).toContain('spec review')
@@ -441,12 +442,81 @@ describe('leader prompt and session recipes', () => {
     expect(roles.programador.prompt).not.toContain('pattern|lesson')
   })
 
-  test('el flujo de tests no promete el aviso de ausencia R18.13', () => {
+  test('P-1/P-2/P-3/P-5/P-8: prompts de arquitecto, discovery y programador', () => {
+    const roles = getAgentRoles()
+
+    // P-1: el arquitecto ya no contradice permisos; allowlist explícita.
+    expect(roles.arquitecto.prompt).not.toContain('No tenés Bash ni MCP directo')
+    expect(roles.arquitecto.prompt).not.toContain('el arquitecto no tiene Bash')
+    expect(roles.arquitecto.prompt).toContain('Solo comandos `harness ...` listados; sin shell genérico')
+    expect(roles.arquitecto.prompt).toContain('harness mcp call')
+    expect(roles.arquitecto.prompt).toContain('core_template')
+
+    // P-2: allowlist real de discovery + distinción permiso vs servidor caído.
+    const discovery = roles.discovery.prompt
+    expect(discovery).toContain('Allowlist real de shell (P-2)')
+    expect(discovery).toContain('harness mcp list')
+    expect(discovery).toContain('PowerShell/genérico')
+    expect(discovery).toMatch(/permiso denegado[\s\S]*servidor caído/i)
+
+    // P-3: evidence es string[] con ejemplo.
+    const prog = roles.programador.prompt
+    expect(prog).toContain('`string[]`')
+    expect(prog).toContain('"evidence": ["docs/lecciones.md"')
+
+    // P-5: mcp_evidence + fallback no_mcp_reason en notes + comando exacto.
+    expect(prog).toContain('mcp_evidence')
+    expect(prog).toContain('no_mcp_reason')
+    expect(prog).toContain('--args-file')
+
+    // P-8: guideline genérico, contexto de origen separado.
+    expect(roles.arquitecto.prompt).toContain('Portabilidad del core (P-8)')
+    expect(roles.arquitecto.prompt).toContain('Contexto de origen')
+    expect(roles.arquitecto.prompt).toContain('--applies-to')
+  })
+
+  test('Fase 6 D8/§3.4/§4.5/D6: orden único, QA post-impl y recetas actualizadas', () => {
+    const roles = getAgentRoles()
+    const leader = roles.leader.prompt
+
+    // D8: una sola fuente de verdad del orden y delegación reordenada.
+    expect(leader).toContain('docs → implementation → QA matrix/suite post-impl → review → Gate 2 tests → merge')
+    expect(leader).not.toContain('docs → implementation → review → QA check validation')
+    expect(leader.indexOf('**@programador**')).toBeGreaterThan(-1)
+    expect(leader.indexOf('**@programador**')).toBeLessThan(leader.indexOf('**@qa**'))
+    expect(leader).toContain('Call @qa before @programador has written')
+    expect(leader).not.toContain('Call @programador before @qa has written')
+
+    // Programador: sin obligación de matriz/tests_run; no es dueño de playwright.config.ts.
+    const prog = roles.programador.prompt
+    expect(prog).toContain('write `impl.json` (no matrix needed)')
+    expect(prog).toContain('Gate 2 deriva')
+    expect(prog).not.toContain('Start without reading qa_matrix first')
+    expect(prog).toContain('playwright.config.ts')
+
+    // QA: criterio §4.5, orden de lectura e impl solo para ejercitar; dueño de testMatch.
+    const qa = roles.qa.prompt
+    expect(qa).toContain('Criterio de admisibilidad §4.5')
+    expect(qa).toContain('After programador wrote')
+    expect(qa).toMatch(/impl\.json[\s\S]*solo para saber qué implementó/)
+    expect(qa).toContain('playwright.config.ts')
+    expect(qa).toContain('testMatch')
+
+    // Recetas: matriz post-impl, TCs en Gate 2, testMatch y snapshot.
     const commands = getSessionCommands()
+    const docs = commands['harness-docs']
+    expect(docs).not.toContain('matriz QA aprobada + implementación')
+    expect(docs).toContain('QA matriz/suite post-impl')
+    expect(docs).toContain('--approve-matrix')
     const tests = commands['harness-tests']
-    expect(tests).toContain('core_review')
-    expect(tests).not.toContain('advirtió su ausencia')
-    expect(commands['harness-fail']).toContain('core_candidates')
-    expect(commands['harness-core-template']).toContain('--output')
+    expect(tests).not.toContain('Los TCs ya existen desde Gate 1')
+    expect(tests).toContain('se reconcilian')
+    expect(tests).toContain('testMatch')
+    expect(tests).toContain('review_input.json')
+    const run = commands['harness-run']
+    expect(run).toContain('docs → implementation → QA matrix/suite post-impl → review → Gate 2 tests → merge')
+    expect(run).not.toContain('Crea los TCs al aprobar la matriz (Gate 1)')
+    expect(commands['harness-core-template']).toContain('Contexto de origen')
+    expect(commands['harness-core-template']).toContain('--applies-to')
   })
 })

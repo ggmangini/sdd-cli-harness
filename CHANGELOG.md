@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.56.0 — cambio de fase QA + fixes PRYE9Q2-730 (2026-12-26)
+
+- **Cambio de fase QA detrás de `qa.post_impl_matrix` (default `false`):** nuevo orden único `docs → implementation → QA matrix/suite post-impl → review → Gate 2 tests → merge`. Con el flag en `true`, Gate 1 valida docs/entorno y **no** exige matriz ni crea TCs; el programador implementa contra specs/DA (`impl.tests_run` opcional y Gate 2 lo deriva de la evidencia QA); QA escribe la matriz/suite/checks post-impl con criterio de admisibilidad §4.5; Gate 2 valida/aprueba la matriz, reconcilia TCs, ejecuta, revisa con snapshot `review_input.json` previo y sella. Con `false` se conserva el flujo legacy y se acepta un `impl.tests_run` legacy con warning.
+- **Criterio de admisibilidad §4.5 en validador y prompt QA:** `covers` obligatorio hacia R existente; prohibidos los checks regex/grep sobre tokens, comentarios, nombres internos o estructura de código; `static` solo para contratos reales (manifiesto/JSON/AST/schema), sin cubrir comportamiento por sí solo; umbrales con `source` + `measured_at`; `live-db` con probe/plan de schema concreto; mutantes con fixture único + cleanup + assert por registro.
+- **CLI-1:** `read-only/spike` solo desde metadata estructurada (`discovery.json.read_only`, `state.discovery.read_only`, opción `readOnly`), sin falso positivo por texto libre.
+- **CLI-2:** `review_input.json` se genera en el handoff QA→reviewer antes del reviewer; `implProductContract` compartido excluye evidencia (`tests_run`, `gates`, `artifacts`, `open_questions`).
+- **CLI-3/P-4:** Gate 2 valida `testMatch` de Playwright en preflight con error accionable (literal del ticket o glob general `progress/*/playwright/**/*.spec.ts`); QA es dueño de la suite y de `playwright.config.ts`.
+- **CLI-4/P-6:** `probe_plan` acepta tokens concretos de introspección read-only (`information_schema`, `pg_class`, `pg_constraint`, `PRAGMA`, `SHOW COLUMNS`, `DESCRIBE`, `sqlite_master`, `qa.introspection.command|mcp`, tools MCP read-only) y rechaza solo prosa genérica.
+- **CLI-5:** `harness mcp call --args` tolera comillas externas y, ante JSON inválido, sugiere `--args-file` con ejemplo para el shell detectado; prompts documentan `--args-file` en Windows/PowerShell.
+- **CLI-6:** aprobar un gate limpia `failed_at`/`errors` previos; `gates.review` se marca aprobado en Gate 2 y el merge no lo re-estampa.
+- **CLI-7:** `approve merge` omite la confirmación `--manual-done` cuando la matriz no tiene manuales (`manual_done_mode: auto_no_manual`) y permite combinar confirmaciones en una invocación.
+- **CLI-8/P-7:** preflight de entorno/MCP antes del handoff de discovery; si está bloqueado escribe `Current Task: Environment Blocked` (sin emitir discovery), distingue servidor MCP caído de permiso denegado y el leader en `/harness-run` solo diagnostica/repara con comandos `harness` o pide al humano.
+- **CLI-9:** `qa.execution.fail_fast_instrument` (default `true`) detecta errores de instrumento de sintaxis/tipo repetidos, clasifica `check_defect` y salta el resto con motivo de fast-fail.
+- **P-1:** el arquitecto recibe `core_template` (`harness core-template*`) y `mcp_read` (`harness mcp list|tools|call`), con allowlist explícita y sin contradicción "no Bash".
+- **P-2:** discovery declara la allowlist real de shell y distingue permiso denegado de servidor caído.
+- **P-3:** `lessons[].evidence` documentado como `string[]` con ejemplo y error de schema explícito (`Expected array, received string (lessons[].evidence)`).
+- **P-5:** `impl.mcp_evidence[]` (`server/tool/summary/result_hash`) + fallback `no_mcp_reason` en `notes`; Gate 2 avisa (no bloquea) si el ticket toca un sistema con MCP configurado sin evidencia ni fallback.
+- **P-8:** plantilla `guideline` con `## Contexto de origen` separado; `validateCoreMd` lo exige; prompt del arquitecto exige reglas genéricas; `approve merge --applies-to` fija alcance y guideline sin flag queda `project`.
+- **Migración/regeneración:** nueva migración idempotente `qa-phase-reorder` que normaliza `gates.review` sin reabrir tickets cerrados ni tocar matrices/`tests_run` legacy; agentes y recetas regenerables con `harness regenerate-agents` (`/harness-docs`, `/harness-tests`, `/harness-run`, `/harness-core-template`, `/harness-start` y retirada `/harness-qa-validate` actualizados).
+
 ## Unreleased — correcciones PRYE9Q2-34
 
 - **OpenCode 2.6+ — wrappers de agentes visibles:** los `.opencode/agents/*.md` generaban YAML inválido en `permission.bash` cuando un patrón contenía comillas (p. ej. `node -e "..."`), por lo que OpenCode 2.6.6 descartaba todos los agentes al parsear frontmatter (no aparecían con `@` ni Shift+Tab). Ahora las claves se serializan con `JSON.stringify` (YAML válido) y los denies de checks de matriz se limitan a tickets activos (no a todas las matrices históricas), evitando wrappers de cientos de KB. Regenerado el proyecto CRM: `opencode debug agents` lista leader + discovery/arquitecto/spec_author/implementer/programador/qa/reviewer.

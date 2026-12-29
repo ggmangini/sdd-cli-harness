@@ -24,7 +24,19 @@ describe('regresiones de flujo PRYE9Q2-20', () => {
   test('F-06: start bloquea preguntas blocks_progress', () => {
     const src = read('src/commands/start.js')
     expect(src).toContain("q?.impact === 'blocks_progress'")
-    expect(src).toContain('runEnvironmentPreflight')
+    expect(src).toContain('runStartPreflight')
+    expect(read('src/qa/startPreflight.js')).toContain('runEnvironmentPreflight')
+  })
+
+  test('CLI-8/P-7: preflight antes del handoff de discovery y leader con entorno bloqueado', () => {
+    const start = read('src/commands/start.js')
+    expect(start).toContain('runStartPreflight')
+    expect(start).toContain('Environment Blocked')
+    const call = start.indexOf('const earlyPreflight = await runStartPreflight')
+    expect(call).toBeGreaterThan(-1)
+    expect(call).toBeLessThan(start.indexOf('await runDiscovery(ticket'))
+    const roles = read('src/scaffold/agentRoles.js')
+    expect(roles).toContain('Entorno bloqueado (P-7)')
   })
 
   test('F-12: merge persiste manual_done/confirm_merge y avisa --manual-done en tests', () => {
@@ -35,6 +47,18 @@ describe('regresiones de flujo PRYE9Q2-20', () => {
     const mergeState = read('src/state/mergeState.js')
     expect(mergeState).toContain('manual_done:')
     expect(mergeState).toContain('confirm_merge:')
+  })
+
+  test('CLI-6: review se aprueba en Gate 2 y merge no re-estampa', () => {
+    const approve = read('src/commands/approve.js')
+    expect(approve).toContain("recordGateApproval(featureId, 'review'")
+    expect(approve).toContain("gates?.review?.status !== 'approved'")
+  })
+
+  test('CLI-7: sin tests manuales no se pide confirmación manual', () => {
+    const approve = read('src/commands/approve.js')
+    expect(approve).toContain('needsManualDoneConfirmation')
+    expect(approve).toContain('auto_no_manual')
   })
 
   test('matriz provisional: Gate 1 registra pendientes y Gate 2 los exige', () => {

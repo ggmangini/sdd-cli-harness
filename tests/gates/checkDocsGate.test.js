@@ -78,4 +78,23 @@ describe('checkDocsGate — G01 contexto Graphify parcial', () => {
       expect(await checkDocsGate('P-1', dir)).toMatchObject({ passed: true })
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
+
+  test('CLI-1: read_only sólo se toma de metadata estructurada de discovery', async () => {
+    const dir = fixture({ discovery: { read_only: true } })
+    try {
+      const r = await checkDocsGate('P-1', dir)
+      expect(r.passed).toBe(false)
+      expect(r.errors.join(' ')).toContain('read-only/spike')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  test('CLI-1: texto "MCP read-only" con read_only=false no bloquea specs', async () => {
+    const dir = fixture({ discovery: { read_only: false } })
+    try {
+      const specs = join(dir, 'progress', 'P-1', 'specs')
+      writeFileSync(join(specs, 'requirements.md'), '# Requirements\n\n## R1\n\n- R1.1: THE SYSTEM SHALL consultar catálogo MCP read-only y crear endpoint.\n')
+      writeFileSync(join(specs, 'design.md'), '# Design\n\n- Integración con catálogo MCP read-only.\n- `src/a.js` (crear)\n')
+      expect(await checkDocsGate('P-1', dir)).toMatchObject({ passed: true })
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
 })

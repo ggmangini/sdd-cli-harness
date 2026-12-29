@@ -43,6 +43,22 @@ describe('CLI harness mcp', () => {
       const payload = JSON.parse(call.stdout)
       expect(payload.result.structuredContent).toEqual({ ok: true, id: 'R-1' })
 
+      // CLI-5: comillas externas literales (PowerShell) se toleran una vez.
+      const quoted = run('call', 'mock', 'get_record', '--args', "'{\"id\":\"R-2\"}'", '--json')
+      expect(quoted.status).toBe(0)
+      expect(JSON.parse(quoted.stdout).result.structuredContent).toEqual({ ok: true, id: 'R-2' })
+
+      // CLI-5: error accionable con --args-file.
+      const invalid = run('call', 'mock', 'get_record', '--args', '{nope}', '--json')
+      expect(invalid.status).toBe(1)
+      expect(invalid.stdout).toMatch(/--args-file/)
+
+      // CLI-5: --args-file funciona para JSON complejo.
+      writeFileSync(join(dir, 'args.json'), JSON.stringify({ id: 'R-3' }))
+      const fromFile = run('call', 'mock', 'get_record', '--args-file', 'args.json', '--json')
+      expect(fromFile.status).toBe(0)
+      expect(JSON.parse(fromFile.stdout).result.structuredContent).toEqual({ ok: true, id: 'R-3' })
+
       const denied = run('call', 'mock', 'create_record', '--args', '{}')
       expect(denied.status).toBe(1)
       expect(denied.stdout).toMatch(/no es read-only/)

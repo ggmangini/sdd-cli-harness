@@ -40,4 +40,23 @@ describe('handoff MCP condicional (PROMPT-34-08)', () => {
       expect(note).toContain('motivo/fallback')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
+
+  test('CLI-8/P-7: server MCP caído se reporta como entorno, no como permiso denegado', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-mcp-handoff-'))
+    try {
+      mkdirSync(join(dir, 'progress', 'T-1'), { recursive: true })
+      writeFileSync(join(dir, 'progress', 'T-1', 'state.json'), JSON.stringify({
+        ticket: 'T-1',
+        version: 1,
+        environment_preflight: {
+          status: 'ok',
+          mcp_catalog: [{ server: 'MockCRM', ok: false, error: 'connection refused', tools: [] }],
+        },
+      }))
+      const note = await buildMcpCatalogHandoffNote('T-1', dir)
+      expect(note).toContain('MockCRM')
+      expect(note).toContain('no disponible por entorno')
+      expect(note).toContain('NO es un permiso denegado')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
 })

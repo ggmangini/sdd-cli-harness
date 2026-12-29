@@ -139,6 +139,10 @@ export const HarnessConfigSchema = z.object({
     }).default({}),
   }).default({}),
   qa: z.object({
+    // D7: false = flujo legacy (matriz antes de implementar); true = QA valida
+    // la implementación (matriz/suite/TCs en Gate 2). Default false para
+    // preservar proyectos existentes y permitir rollback por config.
+    post_impl_matrix: z.boolean().default(false),
     // Contrato de aceptación: strict exige basis/static_reason y bloquea
     // cobertura conductual solo estática; legacy conserva matrices viejas.
     acceptance_contract: z.enum(['strict', 'legacy']).default('legacy'),
@@ -254,6 +258,9 @@ export const HarnessConfigSchema = z.object({
       // serial, para no romper runners que comparten estado global.
       parallel_readonly: z.boolean().default(false),
       readonly_concurrency: z.number().int().positive().default(4),
+      // CLI-9: un error de sintaxis/tipo SQL del instrumento corta el resto de
+      // checks con la misma firma en lugar de repetir timeouts en N tests.
+      fail_fast_instrument: z.boolean().default(true),
     }).default({}),
     impact: z.object({
       // `declared` selecciona por inputs; `full` ignora la selección.
@@ -611,11 +618,23 @@ export const CoreReviewSchema = z.object({
 export const LessonDecisionSchema = z.object({
   capability: z.string().optional(),
   statement:  z.string().optional(),
-  evidence:   z.array(z.string()).default([]),
+  evidence:   z.array(z.string(), {
+    invalid_type_error: 'Expected array, received string (lessons[].evidence)',
+  }).default([]),
   path:       z.string().optional(),
   owner:      z.string().optional(),
   decision:   z.enum(['proposed', 'documented', 'waiver', 'no_aplica']).default('proposed'),
   reason:     z.string().optional(),
+}).passthrough()
+
+// Evidencia MCP read-only declarada por el programador (P-5). Si el ticket
+// toca un sistema con MCP configurado, se espera al menos una entrada o el
+// fallback `no_mcp_reason` en `impl.notes`.
+export const McpEvidenceSchema = z.object({
+  server:      z.string().min(1),
+  tool:        z.string().min(1),
+  summary:     z.string().default(''),
+  result_hash: z.string().optional(),
 }).passthrough()
 
 export const DocImpactSchema = z.object({
@@ -790,11 +809,16 @@ export const ImplOutputSchema = z.object({
   // Artefactos del ticket que no son entregables (estado, evidencia, derivados).
   // No entran en la huella del review (A-27).
   artifacts:      z.array(z.string()).optional(),
-  tests_run:      z.array(TestRunSchema),
+  // D3: en modo post-impl Gate 2 deriva tests_run de la evidencia QA; el
+  // programador puede omitirlo. Legacy sigue validando 1:1 en Gate 2.
+  tests_run:      z.array(TestRunSchema).default([]),
   gates:          z.array(GateRunSchema).default([]),
   core_candidates: z.array(CoreCandidateSchema).default([]),
   doc_impact:     DocImpactSchema.optional(),
   lessons:        z.array(LessonDecisionSchema).default([]),
+  // P-5: evidencia MCP read-only + fallback explícito (`no_mcp_reason`) en notes.
+  mcp_evidence:   z.array(McpEvidenceSchema).default([]),
+  notes:          z.string().optional(),
   open_questions: z.array(OpenQuestionSchema).default([]),
   reused:         z.array(ReuseImplSchema).default([]),
   new_symbols:    z.array(NewSymbolSchema).default([]),

@@ -115,7 +115,7 @@ describe('capabilities por rol', () => {
   })
 
   test('MCP: mcp_read da broker read-only a roles técnicos con Bash y mcp_write no es default', () => {
-    for (const role of ['discovery', 'spec_author', 'implementer', 'programador', 'qa', 'reviewer']) {
+    for (const role of ['discovery', 'spec_author', 'arquitecto', 'implementer', 'programador', 'qa', 'reviewer']) {
       expect(capabilitiesForRole(role)).toContain('mcp_read')
       const bash = opencodePermissionsForRole(role).bash
       expect(bash['harness mcp list*']).toBe('allow')
@@ -124,14 +124,30 @@ describe('capabilities por rol', () => {
       expect(bash['harness mcp exec*']).toBeUndefined()
       expect(capabilitiesForRole(role)).not.toContain('mcp_write')
     }
-    // arquitecto no recibe Bash (invariante de rol); leader tampoco MCP directo.
-    expect(capabilitiesForRole('arquitecto')).not.toContain('mcp_read')
-    expect(opencodePermissionsForRole('arquitecto').bash['harness mcp call*']).toBeUndefined()
+    // leader no tiene MCP directo: delega la verificación.
     expect(capabilitiesForRole('leader')).not.toContain('mcp_read')
     // Un proyecto puede grant-ear mcp_write vía config (capability conocida).
     const granted = opencodePermissionsForRole('programador', [], {
       agents: { capabilities: { programador: { grant: ['mcp_write'], deny: [] } } },
     })
     expect(granted.bash['harness mcp exec*']).toBe('allow')
+  })
+
+  test('P-1: arquitecto tiene core_template (write_core_artifact) + mcp_read y solo comandos harness listados', () => {
+    const caps = capabilitiesForRole('arquitecto')
+    expect(caps).toContain('write_core_artifact')
+    expect(caps).toContain('mcp_read')
+    const bash = opencodePermissionsForRole('arquitecto').bash
+    expect(bash['*']).toBe('deny')
+    expect(bash['harness core-template*']).toBe('allow')
+    expect(bash['harness core list*']).toBe('allow')
+    expect(bash['harness core show*']).toBe('allow')
+    expect(bash['harness graphify-query*']).toBe('allow')
+    expect(bash['harness mcp list*']).toBe('allow')
+    expect(bash['harness mcp tools*']).toBe('allow')
+    expect(bash['harness mcp call*']).toBe('allow')
+    expect(bash['harness mcp exec*']).toBeUndefined()
+    expect(bash['npm *']).toBeUndefined()
+    expect(bash['git status*']).toBeUndefined()
   })
 })

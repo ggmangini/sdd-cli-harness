@@ -22,6 +22,7 @@ import { validateTickets } from '../jira/validator.js'
 import { cleanStaleBlockedLabel } from '../jira/labels.js'
 import { transition as jiraTransition } from '../jira/transitions.js'
 import { runDiscovery } from '../discovery/runner.js'
+import { runStartPreflight } from '../qa/startPreflight.js'
 import { readDiscoverySummary } from '../discovery/validator.js'
 import { validateReuseAssessment } from '../qa/reuseContract.js'
 import { ensureGraphifyContextResult, appendGraphifyContextToCurrent } from '../graphify/handoff.js'
@@ -419,6 +420,30 @@ console.log(chalk.gray(`  [harness] ruta fresh: sin estado ni archivos previos �
     }
 
     // ── 7. Run Discovery ────────────────────────────────────────────────────
+    // CLI-8: preflight de entorno/MCP ANTES de emitir el handoff de discovery.
+    // Si ya hay discovery previo con environment, también valida sus servicios.
+    {
+      const existingDiscoveryForPreflight = await readDiscoverySummary(ticketId, cwd).catch(() => null)
+      const earlyPreflight = await runStartPreflight({
+        ticketId,
+        harness,
+        cwd,
+        discovery: existingDiscoveryForPreflight,
+      })
+      if (earlyPreflight.blocked) {
+        await writeCurrent(
+          SESSION_BEHAVIOR +
+          `# Current Task: Environment Blocked\n\n` +
+          `**Ticket:** ${ticketId}\n\n` +
+          `El preflight de entorno bloqueó el inicio (faltan/fallan: ${(earlyPreflight.preflight?.missing ?? []).join(', ') || 'ver salida'}).\n` +
+          `Esto es un problema de servicios/credenciales del entorno, NO un permiso denegado de la shell/MCP de la sesión.\n` +
+          `Corrige la fuente declarada o agrega un probe verificable y re-corre: harness start ${ticketId}\n`,
+          cwd
+        ).catch(() => {})
+        process.exitCode = 2
+        return
+      }
+    }
     await writeCurrent('', cwd)
     await runDiscovery(ticket, hasChildren, cwd, Object.keys(harness?.project?.versioning?.targets ?? {}))
 
@@ -586,66 +611,27 @@ async function runPostDiscovery(ticketId, harness, cwd, options = {}) {
 
   // 7c-ter. Preflight read-only del entorno declarado (servicios/credenciales/
   // permisos). No expone valores; si falta algo requerido, no se implementa.
+  // Reutiliza el mismo helper que el preflight previo a discovery.
   {
     const discoveryForEnv = discoverySummary ?? await readDiscoverySummary(ticketId, cwd).catch(() => null)
-    const rawIntrospection = harness?.qa?.introspection ?? null
-    const introspection = rawIntrospection?.enabled === false ? null : rawIntrospection
-    const env = discoveryForEnv?.environment
-    const needsEnv = env && typeof env === 'object' && env.not_applicable !== true
-    // Catálogo MCP automático: si hay servers configurados y no se desactivó
-    // (qa.introspection.enabled=false), se lista la metadata de tools en cada
-    // start. Si un server no está disponible, se omite sin bloquear.
-    const catalog = Object.keys(harness?.mcp?.servers ?? {}).length > 0 &&
-      introspection?.enabled !== false
-    if (needsEnv || introspection || catalog) {
-      const { runEnvironmentPreflight } = await import('../qa/environmentPreflight.js')
-      const preflight = await runEnvironmentPreflight({
-        discovery: discoveryForEnv ?? { environment: { not_applicable: true } },
-        cwd,
-        env: process.env,
-        shell: harness?.qa?.shell ?? 'auto',
-        introspection,
-        catalog,
-        catalogTimeoutMs: introspection?.timeout_ms ?? null,
-        maxTools: introspection?.max_tools ?? 100,
-        maxSchemaChars: introspection?.max_schema_chars ?? 1500,
-      })
-      await updateTicketState(ticketId, {
-        environment_preflight: {
-          status: preflight.ok ? 'ok' : 'blocked',
-          checked_at: new Date().toISOString(),
-          results: preflight.results,
-          missing: preflight.missing,
-          unverified: preflight.unverified ?? [],
-          mcp_catalog: preflight.mcp_catalog ?? [],
-        },
-      }, cwd).catch(() => {})
-      if (!preflight.ok) {
-        console.log(chalk.yellow(`\n  ⏸ Preflight de entorno bloqueado; faltan o fallan: ${preflight.missing.join(', ')}`))
-        for (const item of preflight.results.filter(r => r.ok === false)) {
-          console.log(chalk.yellow(
-            `    - [${item.kind}] ${item.name}: ${item.status}` +
-            (item.how_provided ? ` (how_provided: ${item.how_provided})` : '')
-          ))
-        }
-        console.log(chalk.cyan(`\n  Corrige la fuente declarada o agregá un probe verificable y re-corre: harness start ${ticketId}\n`))
-        process.exitCode = 2
-        return
-      }
-      if ((preflight.unverified ?? []).length > 0) {
-        console.log(chalk.yellow(
-          `\n  ⚠ Preflight: ${preflight.unverified.length} credencial(es) declarada(s) sin verificación automática ` +
-          `(no bloquea): ${preflight.unverified.join(', ')}`
-        ))
-        for (const item of preflight.results.filter(r => r.status === 'unverified')) {
-          console.log(chalk.yellow(
-            `    - [${item.kind}] ${item.name}: unverified` +
-            (item.how_provided ? ` (how_provided: ${item.how_provided})` : '') +
-            ' — declarar `probe` si se requiere validar desde el CLI'
-          ))
-        }
-      }
-      console.log(chalk.gray('  [entorno] Preflight read-only OK'))
+    const postPreflight = await runStartPreflight({
+      ticketId,
+      harness,
+      cwd,
+      discovery: discoveryForEnv,
+    })
+    if (postPreflight.blocked) {
+      await writeCurrent(
+        SESSION_BEHAVIOR +
+        `# Current Task: Environment Blocked\n\n` +
+        `**Ticket:** ${ticketId}\n\n` +
+        `El preflight de entorno bloqueó el avance (faltan/fallan: ${(postPreflight.preflight?.missing ?? []).join(', ') || 'ver salida'}).\n` +
+        `Esto es un problema de servicios/credenciales del entorno, NO un permiso denegado de la shell/MCP de la sesión.\n` +
+        `Corrige la fuente declarada o agrega un probe verificable y re-corre: harness start ${ticketId}\n`,
+        cwd
+      ).catch(() => {})
+      process.exitCode = 2
+      return
     }
   }
 
@@ -884,7 +870,8 @@ async function runPostDiscovery(ticketId, harness, cwd, options = {}) {
         ? specs[name]
         : await readFile(target, 'utf8').catch(() => specs[name] ?? '')
     }
-    const specErrors = validateSpecs({ ...effective, cwd })
+    const readOnlySpecs = discJson?.read_only === true || previousState?.discovery?.read_only === true
+    const specErrors = validateSpecs({ ...effective, cwd, readOnly: readOnlySpecs })
     if (specErrors.length > 0) {
       console.log(chalk.yellow('\n  ⚠ Specs efectivos con defectos de formato:'))
       for (const error of specErrors.slice(0, 10)) console.log(chalk.yellow(`    - ${error}`))

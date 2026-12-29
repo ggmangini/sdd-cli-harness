@@ -4,7 +4,25 @@ import { listMcpServers, listMcpTools, callMcpTool, toolResultText } from '../mc
 
 const { readFile } = fsExtra
 
-async function parseArgsOption(options = {}) {
+function stripOuterQuotes(text) {
+  const raw = String(text ?? '').trim()
+  for (const quote of ["'", '"']) {
+    if (raw.length >= 2 && raw.startsWith(quote) && raw.endsWith(quote)) {
+      return raw.slice(1, -1).trim()
+    }
+  }
+  return raw
+}
+
+function argsErrorMessage(err) {
+  const shellHint = process.platform === 'win32'
+    ? 'En Windows/PowerShell usá --args-file <archivo.json> (recomendado) o pasá JSON con comillas dobles escapadas.'
+    : 'Usá --args-file <archivo.json> para JSON complejo.'
+  return `--args debe ser JSON válido: ${err.message}. ${shellHint} ` +
+    `Ejemplo: harness mcp call <server> <tool> --args-file args.json --json`
+}
+
+export async function parseArgsOption(options = {}) {
   if (options.argsFile) {
     const file = String(options.argsFile)
     try {
@@ -18,9 +36,15 @@ async function parseArgsOption(options = {}) {
     }
   }
   if (options.args !== undefined && options.args !== null && String(options.args).trim() !== '') {
-    try { return JSON.parse(String(options.args)) } catch (err) {
-      throw new Error(`--args debe ser JSON válido: ${err.message}`)
+    const raw = String(options.args)
+    const candidates = [raw]
+    const stripped = stripOuterQuotes(raw)
+    if (stripped !== raw) candidates.push(stripped)
+    let lastErr = null
+    for (const candidate of candidates) {
+      try { return JSON.parse(candidate) } catch (err) { lastErr = err }
     }
+    throw new Error(argsErrorMessage(lastErr))
   }
   return {}
 }

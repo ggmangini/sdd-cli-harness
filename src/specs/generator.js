@@ -445,6 +445,10 @@ function buildTasks({ ticketId, discoveryJson, context, cwd = null }) {
     lines.push(``)
   }
 
+  lines.push(
+    `Nota QA (post-impl, D6): si se crea una suite bajo \`progress/${ticketId}/playwright/\`, QA es dueño de \`playwright.config.ts\` y debe asegurar \`testMatch\` con \`progress/${ticketId}/playwright/**/*.spec.ts\` o el glob general \`progress/*/playwright/**/*.spec.ts\`.`,
+    ``
+  )
   lines.push(`Regla: cada task traza a al menos un R{n} de requirements.md.`, ``)
   lines.push(`_Generado por harness spec desde discovery. Sin dato inventado._`, ``)
   return lines.join('\n')

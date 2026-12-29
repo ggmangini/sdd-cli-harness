@@ -196,6 +196,10 @@ describe('guardrails anti git-destructivo', () => {
         const arq = readFileSync(join(dir, '.opencode', 'agents', 'arquitecto.md'), 'utf8')
         expect(arq).toMatch(/"\*": deny/)
         expect(arq).toContain('"harness core-template*": allow')
+        expect(arq).toContain('"harness mcp list*": allow')
+        expect(arq).toContain('"harness mcp tools*": allow')
+        expect(arq).toContain('"harness mcp call*": allow')
+        expect(arq).not.toContain('"harness mcp exec*"')
       } finally { rmSync(dir, { recursive: true, force: true }) }
     })
 

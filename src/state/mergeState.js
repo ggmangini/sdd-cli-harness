@@ -31,6 +31,7 @@ function gateToLegacy(featureId, gate, updatedAt = null) {
     done: gate?.done === true || gate?.phase === 'done',
     closure_pending: gate?.closure_pending === true,
     manual_done: gate?.manual_done === true,
+    manual_done_mode: gate?.manual_done_mode ?? null,
     manual_done_at: gate?.manual_done_at ?? null,
     confirm_merge: gate?.confirm_merge === true,
     confirm_merge_at: gate?.confirm_merge_at ?? null,

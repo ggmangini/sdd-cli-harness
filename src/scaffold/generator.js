@@ -237,16 +237,23 @@ export async function generateSessionCommands(cwd, commands, force = false) {
   await removeRetiredSessionCommands(cwd)
 }
 
+// Firmas anteriores de comandos retirados: un proyecto actualizado debe poder
+// limpiar el archivo generado por una versión previa sin tocar personalizados.
+const RETIRED_SIGNATURE_ALIASES = Object.freeze({
+  'harness-qa-validate': ['validar el contrato de los checks antes de Gate 2'],
+})
+
 // Archivos de comandos de sesión retirados que todavía existen con el contenido
 // generado anterior. Un archivo con el mismo nombre pero personalizado no se toca.
 export async function findRetiredSessionCommands(cwd = process.cwd()) {
   const found = []
   for (const [name, signature] of Object.entries(RETIRED_SESSION_COMMANDS ?? {})) {
+    const signatures = [signature, ...(RETIRED_SIGNATURE_ALIASES[name] ?? [])]
     for (const dir of [join(cwd, '.opencode', 'commands'), join(cwd, '.claude', 'commands')]) {
       const file = join(dir, `${name}.md`)
       if (!await pathExists(file)) continue
       const content = await readFile(file, 'utf8').catch(() => '')
-      if (content.includes(signature)) found.push(file)
+      if (signatures.some(item => content.includes(item))) found.push(file)
     }
   }
   return found

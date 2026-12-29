@@ -302,4 +302,14 @@ describe('schema de artefactos (Fase D)', () => {
     expect(parsed.candidates[0].action).toBe('new')
     expect(parsed.conflicts[0].positions[0].role).toBe('arquitecto')
   })
+
+  test('D7: qa.post_impl_matrix default false y acepta true', () => {
+    const legacy = HarnessConfigSchema.parse({ project: {}, resources: {}, jira: {}, graphify: {} })
+    expect(legacy.qa.post_impl_matrix).toBe(false)
+    const next = HarnessConfigSchema.parse({
+      project: {}, resources: {}, jira: {}, graphify: {},
+      qa: { post_impl_matrix: true },
+    })
+    expect(next.qa.post_impl_matrix).toBe(true)
+  })
 })

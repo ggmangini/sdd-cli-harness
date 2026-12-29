@@ -1,4 +1,5 @@
 import { writeCurrent, appendHistory, SESSION_BEHAVIOR } from '../state/progress.js'
+import { updateTicketState } from '../state/ticketState.js'
 import { detectTaskType } from '../jira/labels.js'
 import { extractAdfText } from '../jira/adf.js'
 import chalk from 'chalk'
@@ -156,6 +157,11 @@ export async function runDiscovery(ticket, hasChildren, cwd = process.cwd(), ver
     instructions
 
   await writeCurrent(content, cwd)
+  // Metadata estructurada del modo: el validador de specs no infiere el modo
+  // read-only/spike desde texto libre.
+  await updateTicketState(ticketId, {
+    discovery: { mode, read_only: isReadOnly, task_type: taskType },
+  }, cwd).catch(() => {})
   await appendHistory(`Discovery started for ${ticketId} (mode: ${mode}, type: ${taskType})`, cwd)
 
   console.log(chalk.cyan(`\n→ Discovery instructions written for ${ticketId}`))

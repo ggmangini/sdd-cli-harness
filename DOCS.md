@@ -20,8 +20,8 @@
 10. [Comandos de sesión (los que invoca el agente)](#10-comandos-de-sesión)
 11. [Flujo 1 — `init` (bootstrap del proyecto)](#11-flujo-1--init)
 12. [Flujo 2 — `start` (discovery → specs)](#12-flujo-2--start)
-13. [Flujo 3 — `approve docs` (matriz QA + impl)](#13-flujo-3--approve-docs)
-14. [Flujo 4 — `approve tests` (validación máquina + review)](#14-flujo-4--approve-tests)
+13. [Flujo 3 - `approve docs` (docs/entorno; matriz legacy)](#13-flujo-3--approve-docs)
+14. [Flujo 4 - `approve tests` (QA post-impl + validación máquina + review)](#14-flujo-4--approve-tests)
 15. [Flujo 5 — `approve merge` (PR + squash + tag)](#15-flujo-5--approve-merge)
 16. [Flujo 6 — `fail` (gestión de TC en Fail hasta cerrar)](#16-flujo-6--fail)
 17. [Flujo 7 — `run` (pipeline completo start→docs→tests→merge)](#17-flujo-7--run)
@@ -424,7 +424,7 @@ Los servidores MCP son opcionales y genéricos (ningún proveedor está hardcode
 ```
 
 - `harness mcp list` lista servidores configurados; `harness mcp tools [server]` conecta y muestra tools con acceso `read|write|blocked`.
-- `harness mcp call <server> <tool> --args '<json>' [--json]` es **read-only**: rechaza tools que no matcheen `read_only_tools`.
+- `harness mcp call <server> <tool> --args '<json>' [--json]` es **read-only**: rechaza tools que no matcheen `read_only_tools`. En Windows/PowerShell, para JSON complejo usar `--args-file <archivo.json>` (evita el escaping de comillas; el error de `--args` inválido sugiere `--args-file`).
 - `harness mcp exec <server> <tool>` exige `allow_write: true` y que la tool esté clasificada `write`; para agentes, además, la capability `mcp_write` debe estar otorgada al rol (no viene por defecto). El wizard de servidores MCP ofrece otorgar `mcp_write` por rol al crear/editar un server con escritura (y revocarlo); `setup` regenera wrappers/prompts al guardar cambios de `agents`.
 - Capability `mcp_read` se otorga a discovery, spec_author, implementer, programador, qa y reviewer (no a `arquitecto` ni `leader` para no habilitarles Bash) y permite solo `harness mcp list|tools|call` por Bash. Claude mantiene la degradación sin Bash por subagente (igual que graphify).
 - **Catálogo MCP automático en `start`:** si hay `mcp.servers` configurados y `qa.introspection.enabled !== false`, el preflight obtiene `tools/list` de cada server disponible (best-effort, no bloquea si un server falla) y guarda `state.environment_preflight.mcp_catalog` con `name`, `description` acotada, `inputSchema` acotado y `access` (`read|write|blocked`). No invoca tools de negocio ni guarda resultados/datos; caps configurables con `qa.introspection.max_tools`, `max_schema_chars`, `timeout_ms`, y se desactiva con `qa.introspection.enabled: false`. Discovery no es allowlist: los agentes con `mcp_read` pueden usar cualquier server configurado (aunque discovery no lo haya declarado) y, si detectan un sistema intermedio, registran el hallazgo/evidencia.
@@ -469,12 +469,12 @@ El sistema tiene **7 roles de agente** definidos en `src/scaffold/agentRoles.js`
 |---|---|---|---|---|---|---|---|
 | 1 | **leader** | primary | Read, Write, Bash (`graphify-query` + comandos de la receta `/harness-*` activa) | Inicio de cada sesión | Ninguno (orquesta) | — | discovery, arquitecto, etc. |
 | 2 | **discovery** | subagent | Read, Write, Bash (`graphify-query`) | Tras `harness start` (post-resume) | `progress/discovery_<T>.md` + `.json` | specs de la Epic si coordination | arquitecto (si arch_impact) o spec_author |
-| 3 | **arquitecto** | subagent | Read, Write (no Bash) | Si `arch_impact: true` en discovery; o durante `init --oss/--retrofit` | `progress/arch_diff_<T>.md` (o `docs/architecture.md` en init) | discovery | spec_author |
-| 4 | **spec_author** | subagent | Read, Write, Bash (`graphify-query`) | Tras spec review humano (refina, no reescribe) | `specs/<T>/requirements.md`, `design.md`, `tasks.md` (in-place) | discovery, arch_diff aplicado | qa |
-| 5 | **qa** | subagent | Read, Write (sin Bash) | Antes del programador (Gate 1) | `progress/qa_matrix_<T>.json` (el CLI genera el `.md`) + `progress/playwright_<T>/` si hay UI automatizada, consolidada por artefacto | spec review humano | programador (tras aprobación humana de la matriz en el menú de OpenCode) |
-| 6 | **implementer** | subagent | Read, Write, Bash (`graphify-query`) | Opcional — solo features complejos con varios ciclos | Coordina llamadas a programador | qa aprobado | programador (varias rondas) |
-| 7 | **programador** | subagent | Read, Write, Edit, Bash (tests + fix + graphify) | Tras qa aprobado (o en `harness fail` para bugfix) | `progress/impl_<T>.json` (+ `.core.md` si merece) | qa aprobado (o bug creado) | reviewer (o retry loop) |
-| 8 | **reviewer** | subagent | Read, Write, Bash (`graphify-query`) | Tras programador (Gate 2) | `progress/review_<T>.json` | impl completo | Gate 3 (approve merge) |
+| 3 | **arquitecto** | subagent | Read, Write, Bash solo `harness ...` listados (graphify/core/mcp read-only) | Si `arch_impact: true` en discovery; o durante `init --oss/--retrofit` | `progress/arch_diff_<T>.md` (o `docs/architecture.md` en init) | discovery | spec_author |
+| 4 | **spec_author** | subagent | Read, Write, Bash (`graphify-query`) | Tras spec review humano (refina, no reescribe) | `specs/<T>/requirements.md`, `design.md`, `tasks.md` (in-place) | discovery, arch_diff aplicado | programador |
+| 5 | **qa** | subagent | Read, Write, Bash (broker/core/MCP read-only) | Post-impl: después de `impl.json` (modo `post_impl_matrix=true`); en legacy antes del programador | `progress/qa_matrix_<T>.json` (el CLI genera el `.md`) + suite/checks y `playwright.config.ts`/`testMatch` si hay UI | spec review / impl.json | reviewer y Gate 2 (validación/aprobación matriz + TCs) |
+| 6 | **implementer** | subagent | Read, Write, Bash (fix + graphify) | Opcional — solo features complejos con varios ciclos | Coordina llamadas a programador | Gate 1 docs aprobado | programador (varias rondas) |
+| 7 | **programador** | subagent | Read, Write, Edit, Bash (fix/build + graphify/MCP read-only) | Tras Gate 1 docs aprobado (o en `harness fail` para bugfix) | `progress/impl_<T>.json` (+ `.core.md` si merece); `tests_run` opcional en post-impl | Gate 1 docs (o bug creado) | QA post-impl → reviewer/retry loop |
+| 8 | **reviewer** | subagent | Read, Write, Bash (`graphify-query`, MCP read-only) | Tras QA/impl y snapshot `review_input.json` (Gate 2) | `progress/review_<T>.json` | impl + qa_matrix + snapshot | Gate 3 (approve merge) |
 
 > **El leader no es un agente técnico** — es el "cerebro de la sesión": lee `progress/current.md`, entiende qué fase toca, y delega al subagente adecuado verificando que su stop condition se cumpla. Si lo invoca opencode/Claude como primary, hace de dispatcher.
 
@@ -583,10 +583,10 @@ El sistema tiene **7 roles de agente** definidos en `src/scaffold/agentRoles.js`
     "n8n_workflows": [{ "workflow_id": "wf_1", "trigger_payload": {}, "expected": {} }]
   }
   ```
-- **Función:** definir la matriz completa **antes de la implementación**. El programador trabaja contra esta matriz.
+- **Función:** validar la implementación con una matriz observable **post-impl** en modo `qa.post_impl_matrix=true` (default legacy: antes de implementar). La matriz nunca es guía de implementación: aplica el criterio §4.5 (fuentes R/DA/NFR, prohibido regex/grep sobre tokens/comentarios/código interno, `static` solo contratos, umbrales con `source`+`measured_at`, `live-db` con probe/plan de schema). QA es dueño de la suite y de `playwright.config.ts`/`testMatch`.
 - **Reglas duras:**
-  - Cada test automatizado debe declarar `artifact` no vacío y al menos un `covers` explícito; el texto libre ya no sustituye la trazabilidad.
-  - Cada R{n} debe estar en el `covers` de al menos un test; Gate 1 rechaza requisitos sin cubrir y tests sin traza.
+  - Cada test automatizado debe declarar `artifact` no vacío y al menos un `covers` explícito; el texto libre ya no sustituye la trazabilidad. Gate 2 valida/aprueba matriz y reconcilia TCs antes de ejecutar checks.
+  - Cada R{n} debe estar en el `covers` de al menos un test; el validador rechaza requisitos sin cubrir y tests sin traza.
   - Un test puede cubrir varios R. Se consolida por **artefacto/flujo**, no por requisito.
   - Máximo 3 tests automatizados por `artifact`; para varios asserts usa `checks` (siguen siendo un TC).
   - **Tests destructivos son OBLIGATORIOS**: fuzzing (inputs malformados, unicode, SQLi, XSS), volumen (≥100MB, ≥50 reqs concurrentes), caos/timeouts, seguridad (auth bypass, path traversal, rate limit).
@@ -594,7 +594,7 @@ El sistema tiene **7 roles de agente** definidos en `src/scaffold/agentRoles.js`
   - `check`/`checks` son ejecutables: comandos de shell que el CLI corre en Gate 2 (exit ≠ 0 = fail). No placeholders.
   - El agente QA no crea scripts generadores (`gen.js`, `g*.js`) ni ejecuta shell directo: escribe la matriz directamente. El CLI corre el preflight estático con `harness qa-validate --check`, el `--self-test`/`--probe` read-only con el broker y los checks reales en Gate 2; un check defectuoso vuelve como `check_defect` (exit 79/JSON) y `not_run` (exit 78) queda para precondición real.
   - Tests con UI real → Playwright en `progress/playwright_<T>/`.
-- **Stop condition:** `progress/qa_matrix_<T>.json` existe; si hay tests automatizados de UI, también la suite real en `progress/playwright_<T>/`. El `.md` lo genera el CLI.
+- **Stop condition:** `progress/qa_matrix_<T>.json` existe; si hay tests automatizados de UI, también la suite real en `progress/playwright_<T>/` y `testMatch` actualizado. El `.md` lo genera el CLI.
 
 #### **implementer** — Coordinador de ciclos múltiples (opcional)
 
@@ -616,16 +616,21 @@ El sistema tiene **7 roles de agente** definidos en `src/scaffold/agentRoles.js`
   {
     "feature": "PROJ-54",
     "files_modified": ["src/auth/login.ts"],
-    "tests_run": [
-      { "name": "login ok", "status": "passed", "jira_test_case_id": "PROJ-187" }
-    ]
+    "gates": [
+      { "name": "build", "command": "npm run build", "status": "passed", "run_id": "r1", "evidence": "progress/PROJ-54/gates/build.log" }
+    ],
+    "lessons": [],
+    "mcp_evidence": [],
+    "notes": "no_mcp_reason: ..."
   }
   ```
-- **Función:** implementar código para pasar la QA matrix.
+  `tests_run` es opcional en modo post-impl (Gate 2 lo deriva de la evidencia QA); si un impl legacy lo trae, Gate 2 lo acepta con warning. `lessons[].evidence` es `string[]`.
+- **Función:** implementar el comportamiento de requirements/design/tasks/discovery; la QA matrix post-impl es verificación de aceptación, no guía de diseño.
 - **Reglas duras:**
   - Lee PRIMERO `progress/roast_<T>.md` si existe (contexto prioritario del humano).
-  - Implementa solo lo necesario para pasar los tests definidos en la matriz. No añade features.
-  - Corre los tests con sus herramientas; marca `status` según el resultado real (no lo declara sin ejecutar).
+  - Implementa contra specs/requirements/DA; no adaptes código/comentarios a checks de QA ni agregues features. No es dueño de `playwright.config.ts` salvo que `tasks.md` lo indique.
+  - Registra `gates[]` (build/typecheck), `mcp_evidence[]` o fallback `no_mcp_reason` en `notes`, y `lessons[].evidence` como array.
+  - En modo legacy, corre los tests con sus herramientas y marca `status` según el resultado real (no lo declara sin ejecutar).
   - En modo bugfix (`harness fail`): **implementa de verdad** — ejecuta DDL/comandos, re-corre el query que fallaba, valida con sus ojos antes de decir "listo". El CLI valida con exit codes, el humano re-verifica manuales en Jira.
   - Si implementa un componente reusable: crea `.core.md` junto al código con `harness core-template --category component --name <n>` y rellena todas las secciones. La promoción ocurre en sesión con `/harness-core-template` (aprobación humana).
   - Nunca modifica `docs/architecture.md`. Nunca escribe secretos en código.
@@ -863,9 +868,9 @@ Cuando `fail` registra un fallo, se guarda el `key` del Bug en el feature. Esto:
 |---|---|---|
 | `init` | Bootstrap del proyecto | Acepta `--remote <url>`, `--oss <url>`, `--retrofit` |
 | `start <TICKET>` | Discovery + specs | 🎯. Opciones: `--timeout <min>`, `--no-wait`, `--yes`, `--non-interactive`, `--arch`, `--arch-final`, `--child`, `--blocked-action`, `--integrations`, `--planning`, `--proposals` |
-| `approve docs` | Gate 1: matriz QA + impl | 🎯. Opciones: `[TICKET]`, `--timeout`, `--no-wait`, `--yes`, `--non-interactive`, `--approve-matrix` (fallback) |
-| `approve tests` | Gate 2: validación máquina + review | 🎯. Mismas opciones + `--exempt-tests`, `--exempt-reason`, `--full` (ignora el mapa de impacto), `--accept-not-run "<motivo>"`; los TCs se crean en Gate 1 |
-| `approve merge` | Gate 3: PR + squash + tag; confirmación por menú OpenCode o `--confirm-merge` | `[TICKET]`, `--target <nombre>`, `--pull-first <y|n>`, `--manual-done`, `--confirm-merge`, `--resume-closure`, `--accept-off-map`, `--proceed-anyway` |
+| `approve docs` | Gate 1: docs/entorno (sin matriz ni TCs si `qa.post_impl_matrix=true`; legacy: matriz QA + impl) | 🎯. Opciones: `[TICKET]`, `--timeout`, `--no-wait`, `--yes`, `--non-interactive`, `--approve-matrix` (fallback legacy) |
+| `approve tests` | Gate 2: matriz/suite/TCs post-impl + validación máquina + review | 🎯. Mismas opciones + `--exempt-tests`, `--exempt-reason`, `--full` (ignora el mapa de impacto), `--accept-not-run "<motivo>"`; en post-impl valida/aprueba matriz y reconcilia TCs antes de ejecutar; `tests_run` se deriva de QA |
+| `approve merge` | Gate 3: PR + squash + tag; confirmación por menú OpenCode o `--confirm-merge` | `[TICKET]`, `--target <nombre>`, `--pull-first <y|n>`, `--manual-done`, `--promote-core <y|n>`, `--applies-to <scope>`, `--confirm-merge`, `--resume-closure`, `--accept-off-map`, `--proceed-anyway` |
 | `run <TICKET>` | Pipeline start→docs→tests→merge; se detiene en checkpoints humanos | 🎯. `--timeout <min>` + las flags de `start` y `approve merge` |
 | `fail [TC]` | Gestionar un TC en Fail | 🎯. Con menú `question` muestra las preguntas; con `--non-interactive` usa flags o `progress/fail_<TC>.draft.json` |
 | `promote <path>` | Promover un artefacto con su `.core.md` hermano (o el `.core.md` directo) al core global | `--category component|lesson|guideline|decision`; menú A/E/X por question de OpenCode |
@@ -909,7 +914,8 @@ La decisión humana se toma en el menú `question` de OpenCode. El CLI recibe la
 | `--integrations <C|S|X>` | Integraciones no configuradas | Sin default; `--yes`/`--no-wait` usan S |
 | `--planning <A|M|H>` | Planificación de épica sin hijos | Sin default; `--yes`/`--no-wait` usan M |
 | `--proposals <ids>` | Propuestas a crear en modo híbrido | Sin default |
-| `--approve-matrix` | Aprobar la QA matrix tras el menú OpenCode (crea/reconcilia TCs); fallback explícito | Sin default |
+| `--approve-matrix` | Aprobar la QA matrix tras el menú OpenCode (en post-impl: valida/aprueba en Gate 2 y reconcilia TCs); fallback explícito | Sin default |
+| `--applies-to <scope>` | Alcance del artefacto al promover al core (`any|object|field|project`); guideline sin flag queda `project` (P-8) | Sin default |
 | `--test-command <cmd>` | Override del comando de tests | Sin default: flag > config > `package.json` |
 | `--exempt-tests` + `--exempt-reason` | Exención de matriz vacía | Sin default |
 | `--pull-first <y|n>` | Traer main antes del merge | `y` |
@@ -918,7 +924,7 @@ La decisión humana se toma en el menú `question` de OpenCode. El CLI recibe la
 | `--accept-off-map` | Aceptar archivos fuera del Mapa de código | Sin default |
 | `--proceed-anyway` | Aceptar archivos extra en el squash | Sin default |
 
-`harness run` (CLI) usa `--no-wait` solo en `approve docs`/`approve tests`, pero **no pasa `--approve-matrix` ni `--non-interactive` por su cuenta**: si falta la confirmación de la matriz (o de una matriz cambiada, o del merge), el pipeline se detiene con exit 3. En la receta `/harness-run` el **leader toma el rol del humano**: revisa el artefacto, elige la misma opción que elegiría el humano y re-corre el gate con la flag correspondiente; la única excepción son los tests manuales, que ejecuta y confirma el humano. Los TCs se crean en Gate 1 después de esa confirmación.
+`harness run` (CLI) usa `--no-wait` solo en `approve docs`/`approve tests`, pero **no pasa `--approve-matrix` ni `--non-interactive` por su cuenta**: si falta la confirmación de la matriz (o de una matriz cambiada, o del merge), el pipeline se detiene con exit 3. En la receta `/harness-run` el **leader toma el rol del humano**: revisa el artefacto, elige la misma opción que elegiría el humano y re-corre el gate con la flag correspondiente; la única excepción son los tests manuales, que ejecuta y confirma el humano. En modo post-impl (`qa.post_impl_matrix=true`) la matriz y los TCs se validan/aprueban/reconcilian en Gate 2; en legacy se crean en Gate 1.
 
 ### Comandos ocultos (funcionan, no se anuncian)
 
@@ -938,8 +944,8 @@ Viven en `.opencode/commands/` o `.claude/commands/` (generados por `scaffold` y
 | Slash command | Equivale a | Checkpoint humano |
 |---|---|---|
 | `/harness-start <TICKET>` | `harness start` | Spec review |
-| `/harness-docs [TICKET]` | `harness approve docs` | Aprobar QA matrix |
-| `/harness-tests [TICKET]` | `harness approve tests` | TCs ya creados en Gate 1; ver bugs creados |
+| `/harness-docs [TICKET]` | `harness approve docs` | En post-impl: implementación + QA matriz/suite post-impl; aprobación de matriz se mueve a Gate 2 (legacy: aprobar QA matrix) |
+| `/harness-tests [TICKET]` | `harness approve tests` | Matriz/aprobación/TCs en Gate 2 (post-impl), preflight `testMatch`, review con snapshot `review_input.json`; ver bugs creados |
 | `/harness-run <TICKET>` | `/harness-start` + `harness run` | El **leader** actúa como humano en todos los checkpoints (spec review, arch_diff, matriz QA, re-aprobación, merge, versión, preguntas); única excepción: tests manuales los ejecuta y confirma el humano |
 | `/harness-fail <TC>` | `harness fail` | TC/evidencia y verificación manual en Jira; si la evidencia ya está en draft, usa `--non-interactive` |
 | `/harness-core-template <path>` | `harness core-template` + `harness promote` | Aprobar contenido del `.core.md` |
@@ -948,7 +954,7 @@ Viven en `.opencode/commands/` o `.claude/commands/` (generados por `scaffold` y
 
 **Regla clave:** en las recetas humanas (`/harness-start`, `/harness-docs`, `/harness-tests`, etc.) la sesión NUNCA elige por el humano. Si la receta detecta ambigüedad (hijo de Epic, decisión arquitectural, regression confirmada, review rechazada), **se detiene y pregunta en lenguaje natural**. En `/harness-run` el leader ocupa el rol del humano (revisa y elige entre las mismas opciones existentes) salvo **tests manuales**, que siguen siendo ejecutados y confirmados por el humano.
 
-**Checkpoints del pipeline:** el CLI `harness run` no autoaprueba la matriz QA, no re-aprueba una matriz cambiada y no confirma el merge; devuelve exit 3 como señal de checkpoint. La receta `/harness-run` interpreta ese checkpoint con el leader en rol humano y reanuda con los mismos comandos/flags; para tests manuales se detiene y pide confirmación al humano. No requiere abrir una terminal. Los TCs se crean recién al aprobar la matriz.
+**Checkpoints del pipeline:** el CLI `harness run` no autoaprueba la matriz QA, no re-aprueba una matriz cambiada y no confirma el merge; devuelve exit 3 como señal de checkpoint. La receta `/harness-run` interpreta ese checkpoint con el leader en rol humano y reanuda con los mismos comandos/flags; para tests manuales se detiene y pide confirmación al humano. No requiere abrir una terminal. Orden único: `docs → implementation → QA matrix/suite post-impl → review → Gate 2 tests → merge`; en post-impl los TCs se reconcilian en Gate 2 al validar/aprobar la matriz.
 
 ---
 
@@ -1097,21 +1103,22 @@ del generador de specs. El `.md` es narrativa y no se usa para inferir archivos.
 
 `harness approve docs` (o `harness approve docs <TICKET>`) → 🎯 `/harness-docs [TICKET]`
 
-> Este es el **Gate 1**: specs OK + QA matrix aprobada + implementación lista.
+> Este es el **Gate 1**: specs OK + entorno + implementación lista.
+> **`qa.post_impl_matrix` (default `false`):** con `false` se conserva el flujo legacy (matriz/TCs en Gate 1). Con `true`, Gate 1 **no** exige matriz ni crea TCs: la QA matrix/suite se escribe **después** de implementar y se valida/aprueba con reconciliación de TCs en Gate 2 (`docs → implementation → QA matrix/suite post-impl → review → Gate 2 tests → merge`).
 
 ### Pasos
 
 1. **Auto-checkout** a la branch del ticket. Si dirty, sale.
 2. **`checkDocsGate`** (verifica specs en disco).
 3. **Detección de nuevas integraciones** (chromaDB).
-4. **QA matrix** (si no existe → handoff al agente qa; espera `progress/qa_matrix_<T>.json`; el CLI genera el `.md`).
-5. **Validar y aprobar la matriz**: `validateQaMatrix` exige `artifact`/`covers` explícitos, cobertura completa de `R{n}` y consolidación por `artifact`; luego muestra un resumen (tests, checks, TCs) y la ruta de `qa_matrix.md` → menú humano. El detalle no se imprime. Sin decisión, el comando se detiene antes de tocar Jira y el líder pregunta con `question`; re-corre con `--approve-matrix`.
-6. **Reconciliar TCs** (solo después de la aprobación): crear faltantes, actualizar los que cambiaron y retirar huérfanos gestionados (deslinkear + label `harness:retired`, sin borrar el issue). Anotar `qa_matrix.json` con `jira_test_case_id` y guardar el hash aprobado en `feature_list.json` → `qa_approval`. Si un test no mapea, Gate 1 falla.
+4. **Solo flujo legacy (`post_impl_matrix=false`) — QA matrix** (si no existe → handoff al agente qa; espera `progress/qa_matrix_<T>.json`; el CLI genera el `.md`).
+5. **Solo flujo legacy — Validar y aprobar la matriz**: `validateQaMatrix` exige `artifact`/`covers` explícitos, cobertura completa de `R{n}` y consolidación por `artifact`; luego muestra un resumen (tests, checks, TCs) y la ruta de `qa_matrix.md` → menú humano. El detalle no se imprime. Sin decisión, el comando se detiene antes de tocar Jira y el líder pregunta con `question`; re-corre con `--approve-matrix`.
+6. **Solo flujo legacy — Reconciliar TCs** (solo después de la aprobación): crear faltantes, actualizar los que cambiaron y retirar huérfanos gestionados (deslinkear + label `harness:retired`, sin borrar el issue). Anotar `qa_matrix.json` con `jira_test_case_id`. En modo post-impl todo esto ocurre en Gate 2 antes de ejecutar checks.
 7. **Transición de estado**: `pending` → `spec_ready` → `in_progress`.
 8. **Jira**: transición `in_progress`.
 9. **Append history**.
-10. **Handoff al programador** (`current.md` con: qa_matrix + IDs, specs, impl_<T>.json por escribir).
-11. **Espera** `progress/impl_<T>.json` del programador.
+10. **Handoff al programador** (`current.md` con specs/discovery/architecture; en modo post-impl sin matriz ni `tests_run` obligatorio; `impl_<T>.json` por escribir).
+11. **Espera** `progress/impl_<T>.json` del programador. En modo post-impl el siguiente paso es QA post-impl (matriz/suite) y luego Gate 2.
 
 ### QA matrix schema
 
@@ -1157,29 +1164,29 @@ La aprobación de la matriz es obligatoria. El CLI te muestra un resumen (tests,
 
 `harness approve tests` (o `<TICKET>`) → 🎯 `/harness-tests [TICKET]`
 
-> **Gate 2**: validación máquina en verde + review cerrada.
+> **Gate 2**: matriz/suite/TCs post-impl + validación máquina en verde + review cerrada.
+> En modo `qa.post_impl_matrix=true` la matriz se valida aquí (criterio §4.5): `covers` obligatorio hacia R existente, prohibido regex/grep sobre tokens/comentarios/código, `static` solo contratos reales, umbrales con `source`+`measured_at`, `live-db` con probe/plan de schema.
 
 ### Pasos
 
 1. **Auto-checkout** a la branch.
-2. **`checkTestsGate`** (verifica impl_<T>.json existe + status).
-3. **Detección de integraciones** (idempotente).
-4. **Suite Playwright:** si la matriz tiene tests automatizados de UI, Gate 1 ya exigió la suite real de QA; Gate 2 no genera scaffolds TODO ni acepta que el programador escriba los tests.
-5. **TCs ya creados en Gate 1**: Gate 2 no crea test cases. `impl.json` debe traer `jira_test_case_id` real (el programador lo lee de `qa_matrix.json`).
-6. **Loop de retry** (`gates/retryLoop.js`, máx 5 intentos) que ejecuta en paralelo:
+2. **Modo post-impl sin `qa_matrix.json`:** escribe el handoff `QA Matrix (post-implementation)` en `progress/current.md` (impl/specs/discovery/entorno + §4.5), sale 2 y espera al agente QA. Si falta `impl.json`, pide implementación.
+3. **Validar/aprobar matriz + reconciliar TCs:** en modo post-impl valida la matriz antes de tocar Jira; si cambió o no hay aprobación, muestra resumen y re-aprueba con `--approve-matrix`. Los TCs se crean/actualizan/retiran en Gate 2 antes de ejecutar checks (`jira_test_case_id` en `qa_matrix.json`).
+4. **`checkTestsGate`** (impl_<T>.json existe + status; en modo post-impl `tests_run` se deriva de la evidencia QA y un `impl.tests_run` legacy se acepta con warning).
+5. **Preflight Playwright/testMatch (CLI-3/P-4):** si la matriz tiene suite UI, valida `playwright.config.ts` con `validatePlaywrightTestMatch` (`progress/<ticket>/playwright/**/*.spec.ts` o glob general `progress/*/playwright/**/*.spec.ts`). QA es dueño de la config; Gate 2 no genera scaffolds TODO.
+6. **Review + snapshot `review_input.json` (CLI-2):** el CLI genera el snapshot en el handoff QA→reviewer antes del reviewer; si falta review o está viejo, sale 2 y espera `progress/review_<T>.json`.
+7. **Loop de retry** (`gates/retryLoop.js`, máx 5 intentos) que ejecuta en paralelo:
    - **Playwright** (`runPlaywrightTests`) si `progress/playwright_<T>/` existe.
    - **n8n workflows** (`testWorkflow`) si hay `integrations.n8n.workflows`.
    - **`qa.test_command`** (`runShellCommand`).
    - **Matrix checks** (`runMatrixChecks`) por cada test con `check`/`checks`; se ejecutan todos y el test pasa solo si todos salen 0.
-7. **Marcado de TCs automáticos** que pasaron en Jira (con evidencia, aunque otros fallen).
-8. **Cruce impl↔matrix**: detecta `tests_run` que el programador declaró pero no están en la matriz (aviso, no bloqueo).
-9. **Append history** y **`updateCheckpoints('tests')`** (actualiza `CHECKPOINTS.md` con fecha + usuario).
-10. **Handoff al reviewer** (`current.md` apuntando a `progress/review_<T>.json` con `approved: bool`).
-11. **Espera** `progress/review_<T>.json`.
+8. **Marcado de TCs automáticos** que pasaron en Jira (con evidencia, aunque otros fallen).
+9. **Cruce impl↔matrix:** detecta `tests_run` legacy fuera de la matriz (aviso, no bloqueo).
+10. **Append history**, `updateCheckpoints('tests')`, sello de Gate 2 y `gates.review` aprobado.
 
-**Revisión de matriz durante impl/QA:** si `qa_matrix.json` o la suite Playwright cambiaron desde Gate 1, Gate 2 muestra el diff de TCs (`create/update/retire`); el líder pregunta con `question` y re-corre con `--approve-matrix` antes de reanudar. Después reconcilia antes de validar `impl.json` y ejecutar checks: un test nuevo crea TC, uno modificado actualiza summary/steps/expected, uno retirado se deslinkea y se etiqueta `harness:retired`. Gate 3 exige que el hash de la matriz coincida con el aprobado en Gate 2.
+**Revisión de matriz:** si `qa_matrix.json` o la suite Playwright cambiaron desde la última aprobación, Gate 2 muestra el diff de TCs (`create/update/retire`); el líder pregunta con `question` y re-corre con `--approve-matrix` antes de reanudar. Después reconcilia antes de validar `impl.json` y ejecutar checks: un test nuevo crea TC, uno modificado actualiza summary/steps/expected, uno retirado se deslinkea y se etiqueta `harness:retired`. Gate 3 exige que el hash de la matriz coincida con el aprobado en Gate 2.
 
-`checkTestsGate` valida que el 100% de `automated_tests` tenga `check`/`checks` no vacío y no sea placeholder/no-op (`true`, `exit 0`, `|| true`, `TODO`, `...`). También exige que cada test trace al menos un R y que todos los requisitos de `specs/requirements.md` estén cubiertos por algún `covers`; Gate 1 aplica la misma validación antes de crear TCs en Jira.
+`checkTestsGate` valida que el 100% de `automated_tests` tenga `check`/`checks` no vacío y no sea placeholder/no-op (`true`, `exit 0`, `|| true`, `TODO`, `...`). También exige que cada test trace al menos un R y que todos los requisitos de `specs/requirements.md` estén cubiertos por algún `covers`; en flujo post-impl la validación §4.5 se aplica en Gate 2.
 
 ### Salida esperada
 

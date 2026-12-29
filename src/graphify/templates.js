@@ -50,6 +50,10 @@ promoted_at:
 ## Excepciones conocidas
 
 ## Cómo verificar cumplimiento
+
+## Contexto de origen
+
+<!-- DA-*, tickets, rutas/tablas internas y ejemplos del proyecto que originaron la regla. "La regla", "Qué viola esta regla" y "Cómo verificar cumplimiento" deben quedar genéricas. -->
 `,
     decision: `# Decision: ${name}
 category: decision

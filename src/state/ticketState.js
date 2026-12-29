@@ -298,6 +298,18 @@ export async function setTicketStatus(featureId, status, cwd = process.cwd()) {
 }
 
 export async function setGate(featureId, gate, patch = {}, cwd = process.cwd()) {
+  if (patch?.status === 'approved') {
+    // Limpiar failed_at/errors de intentos previos también cuando el gate se
+    // aprueba vía setGate (p. ej. gates.qa desde writeMatrixApproval).
+    return mutateTicketState(featureId, (current) => {
+      const gates = { ...(current.gates ?? {}) }
+      const previous = gates[gate] && typeof gates[gate] === 'object' ? { ...gates[gate] } : {}
+      delete previous.failed_at
+      delete previous.errors
+      gates[gate] = { ...previous, ...patch, updated_at: nowIso() }
+      return { ...current, gates }
+    }, cwd)
+  }
   return updateTicketState(featureId, {
     gates: {
       [gate]: {
@@ -324,12 +336,22 @@ export async function recordGateApproval(featureId, gate, {
   inputHash = null,
   extra = {},
 } = {}, cwd = process.cwd()) {
-  return setGate(featureId, gate, {
-    status: 'approved',
-    input_hash: inputHash,
-    approved_at: nowIso(),
-    approved_by: process.env.USER ?? process.env.USERNAME ?? 'unknown',
-    ...extra,
+  // Al aprobar, los errores/`failed_at` de intentos previos dejan de ser
+  // estado vigente. Se limpian dentro del lock para no perder otros gates.
+  return mutateTicketState(featureId, (current) => {
+    const gates = { ...(current.gates ?? {}) }
+    const previous = gates[gate] && typeof gates[gate] === 'object' ? { ...gates[gate] } : {}
+    delete previous.failed_at
+    delete previous.errors
+    gates[gate] = {
+      ...previous,
+      status: 'approved',
+      input_hash: inputHash,
+      approved_at: nowIso(),
+      approved_by: process.env.USER ?? process.env.USERNAME ?? 'unknown',
+      ...extra,
+    }
+    return { ...current, gates }
   }, cwd)
 }
 
@@ -366,6 +388,13 @@ export function ticketPhase(state) {
   if (merge.merged) return 'merge'
   if (state.status === 'blocked') return 'blocked'
   if (state.status === 'paused') return 'paused'
+  if (state.flow_mode === 'post_impl_matrix') {
+    if (state.gates?.tests?.status === 'approved') return 'merge'
+    if (state.gates?.review?.status === 'approved') return 'tests'
+    if (state.gates?.docs?.status === 'approved') return 'implementation'
+    if (state.gates?.docs?.status === 'ready' || state.status === 'spec_ready') return 'docs'
+    return 'discovery'
+  }
   if (state.gates?.tests?.status === 'approved') return 'merge'
   if (state.gates?.review?.status === 'approved') return 'tests'
   if (state.gates?.qa?.status === 'approved') return 'implementation'
@@ -387,7 +416,9 @@ export function pendingSteps(state) {
     return steps.length > 0 ? steps : ['verificar cierre']
   }
   if (phase === 'tests') return ['harness approve tests']
-  if (phase === 'implementation') return ['implementación + harness approve tests']
+  if (phase === 'implementation') return [state.flow_mode === 'post_impl_matrix'
+    ? 'implementación (impl.json) → QA matriz/suite post-impl → harness approve tests'
+    : 'implementación + harness approve tests']
   if (phase === 'qa') return ['matriz QA + harness approve docs']
   if (phase === 'docs') return ['revisar specs + harness approve docs']
   if (phase === 'blocked') return ['resolver bloqueo + harness unblock']

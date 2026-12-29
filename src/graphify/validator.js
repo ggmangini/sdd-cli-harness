@@ -1,7 +1,7 @@
 const REQUIRED_SECTIONS = {
   component: ['Descripción', 'Cómo instanciar', 'Dependencias', 'Zonas mutables', 'Zonas estables', 'Contexto de origen'],
   lesson:    ['Qué pasó', 'Contexto', 'Qué se intentó antes', 'Qué resolvió el problema', 'Señales de alerta', 'Aplica a'],
-  guideline: ['La regla', 'Por qué existe', 'Qué viola esta regla', 'Excepciones conocidas', 'Cómo verificar cumplimiento'],
+  guideline: ['La regla', 'Por qué existe', 'Qué viola esta regla', 'Excepciones conocidas', 'Cómo verificar cumplimiento', 'Contexto de origen'],
   decision:  ['El problema que resolvía', 'Alternativas descartadas', 'La decisión tomada', 'Trade-offs aceptados', 'Cuándo revisarla'],
 }
 

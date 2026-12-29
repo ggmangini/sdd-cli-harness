@@ -197,6 +197,7 @@ program
   .option('--pull-first <y|n>', 'Traer main antes del merge (y/n)')
   .option('--manual-done', 'Confirmar que los tests manuales están completados')
   .option('--promote-core <y|n>', 'Confirmar si se promueven los candidatos confirmed/new al core')
+  .option('--applies-to <scope>', 'Alcance del artefacto al promover al core (any | object | field | project | ...)')
   .option('--confirm-merge', 'Confirmar el merge final tras el menú de OpenCode')
   .option('--resume-closure', 'Completar tag/Done/bookkeeping de un merge ya realizado, sin repetir el merge')
   .option('--full', 'Ejecutar todos los matrix checks aunque el mapa de impacto seleccione menos')
@@ -225,6 +226,7 @@ program
   .option('--pull-first <y|n>', 'Traer main antes del merge (y/n)')
   .option('--manual-done', 'Confirmar que los tests manuales están completados')
   .option('--promote-core <y|n>', 'Confirmar si se promueven los candidatos confirmed/new al core')
+  .option('--applies-to <scope>', 'Alcance del artefacto al promover al core (any | object | field | project | ...)')
   .option('--confirm-merge', 'Confirmar el merge final tras el menú de OpenCode')
   .option('--resume-closure', 'Completar tag/Done/bookkeeping de un merge ya realizado, sin repetir el merge')
   .option('--full', 'Ejecutar todos los matrix checks aunque el mapa de impacto seleccione menos')
@@ -560,7 +562,8 @@ Reglas:
 Ejemplos:
   $ harness mcp list
   $ harness mcp tools <server>
-  $ harness mcp call <server> <tool> --args '{"id":"1"}' --json`)
+  $ harness mcp call <server> <tool> --args '{"id":"1"}' --json
+  $ harness mcp call <server> <tool> --args-file args.json --json   # recomendado en Windows/PowerShell`)
 
 helpAfter('doctor', `Detecta: JSON ilegible, marcadores de conflicto, doble in_progress, state.json ausente, frontera sin declarar, archivos UU y merge/rebase/cherry-pick en curso.
 

@@ -133,8 +133,8 @@ con ayudante visible en esta sesión (se ve en el TUI): jamás en segundo
 plano invisible, jamás declarado sin ejecutar.
 
 Contexto: \`progress/current.md\` incluye \`[GRAPHIFY CONTEXT]\`; el arquitecto
-no tiene Bash, así que recibe ese contexto cacheado. Para un artefacto del
-core truncado: \`harness core show <name>\`.
+solo usa comandos \`harness ...\` listados (core/mcp/graphify), así que recibe
+ese contexto cacheado. Para un artefacto del core truncado: \`harness core show <name>\`.
 
 ${CHECKPOINT_RULES}
 ## Loop (repite hasta checkpoint, máx 3 vueltas por fase)
@@ -180,12 +180,12 @@ ${CHECKPOINT_RULES}
 7. Spec review (checkpoint obligatorio): con los specs verificados en
    \`progress/<id>/specs/\`, DETENTE y pide al humano leer los 3 archivos. Si pide
    pulirlos, delega a spec_author visible (solo refina, no reescribe).
-   Solo con su visto bueno sigue a \`/harness-docs\`; la matriz se aprueba
-   con el menú de OpenCode y luego \`--approve-matrix\`.
+   Solo con su visto bueno sigue a \`/harness-docs\`.
    Sin visto, no hay docs.
-   Gate 1 también exige \`## Mapa de código\` en \`docs/architecture.md\` y la
-   QA matrix (\`qa_matrix.json\`; el CLI genera el \`.md\`) antes de aprobar;
-   si faltan, el comando lo dice y no avanza.
+   Gate 1 exige \`## Mapa de código\` en \`docs/architecture.md\` y los specs
+   revisados; con \`qa.post_impl_matrix=true\` **no** exige QA matrix ni crea
+   TCs: la matriz se define/valida después de implementar (Gate 2). En flujo
+   legacy el CLI puede pedir la matriz antes de aprobar.
 
 ## Reglas
 
@@ -199,50 +199,55 @@ ${CHECKPOINT_RULES}
 }
 
 export function buildHarnessDocsCommand() {
-  return `# /harness-docs — matriz QA aprobada + implementación hasta impl lista
+  return `# /harness-docs — docs → implementación → QA matriz/suite post-impl → Gate 2
 
 Uso: \`/harness-docs [TICKET-ID]\` (ej. \`/harness-docs PRYE9Q2-54\`).
 Sin ID opera sobre el activo (el CLI siempre anuncia cuál).
 
-Camina SOLO hasta checkpoint humano. Todo el trabajo de QA e
-implementación ocurre con ayudante visible en esta sesión (se ve en el
-TUI): jamás en segundo plano invisible, jamás declarado sin ejecutar.
+Camina SOLO hasta checkpoint humano. Todo el trabajo de implementación y QA
+ocurre con ayudante visible en esta sesión (se ve en el TUI): jamás en segundo
+plano invisible, jamás declarado sin ejecutar.
 
-Contexto: el handoff de QA y del programador incluye \`[GRAPHIFY CONTEXT]\`
+Contexto: el handoff del programador y el de QA incluyen \`[GRAPHIFY CONTEXT]\`
 cacheado; para leer un artefacto del core completo usa \`harness core show <name>\`.
 
 ${CHECKPOINT_RULES}
 ## Loop (repite hasta checkpoint, máx 3 vueltas por fase)
 
-1. Corre \`harness approve docs [ticket]\` (rápido, segundos). El CLI
-   prepara (escribe la tarea en \`progress/current.md\`) y termina con el
-   siguiente paso. Lee su salida: dice exactamente qué sigue.
-2. Si pide QA: delega la matriz a un ayudante visible (escribe
-   \`progress/<id>/qa_matrix.json\`). El \`.md\` es una vista: el gate la
-   regenera desde el JSON justo antes de mostrarla. Re-corre el gate; si
-   falta algo, devuelve el error exacto: regresa al ayudante corrigiendo
-   sobre lo hecho.
-3. Checkpoint humano — aprobar matriz (obligatorio): muestra **solo** un
-   resumen de máximo 10 líneas: cuántos tests hay (auto/manual), cuántos
-   checks y cuántos TCs se crean/actualizan/retiran. Incluye la ruta
-   \`progress/<id>/qa_matrix.md\`. **No pegues la matriz ni la lista de
-   \`check\`/\`checks\` en el chat.** Abre question de OpenCode inmediatamente
-   con aprobar/rechazar. Solo con el sí explícito del humano sigue al
-   programador. Si la matriz cambia tras el sí, se vuelve a pedir. Nunca
-   apruebes por él. La aprobación crea TCs en Jira. Con el sí humano
-   re-corre \`harness approve docs <id> --approve-matrix\`. No pidas al humano
-   abrir otra consola.
-4. Delega la implementación a un ayudante visible con la matriz aprobada:
-   código real + \`progress/<id>/impl.json\` (solo tests que corren de
-   verdad). La suite Playwright es de QA: el programador no la escribe ni la
-   edita. En features complejos que requieren varios ciclos, coordina vía
-   implementer (reparte ciclos al programador y verifica cada uno antes de
-   seguir). Re-corre \`harness approve docs [ticket]\` hasta que el CLI valide.
-5. Los TCs se crean al aprobar la matriz (Gate 1) y \`qa_matrix.json\` queda
-   anotado con \`jira_test_case_id\`. Si la matriz cambia después (hallazgo en
-   impl/QA), es una revisión: re-aprueba en Gate 2 y el CLI reconcilia
-   \`create/update/retire\` de TCs. No renombres un test para "arreglarlo": el
-   nombre es la identidad del TC.
+1. Corre \`harness approve docs [ticket]\` (rápido, segundos). Gate 1 valida
+   specs/\`## Mapa de código\`/entorno e inicia implementación; con
+   \`qa.post_impl_matrix=true\` no exige QA matrix ni crea TCs. El CLI escribe
+   la tarea en \`progress/current.md\` y dice exactamente qué sigue.
+2. Delega la implementación a un ayudante visible: código real +
+   \`progress/<id>/impl.json\` (files_modified, gates[], lessons,
+   mcp_evidence; \`tests_run\` no es obligatorio en modo post-impl). No esperes
+   una matriz que todavía no existe. La suite Playwright,
+   \`playwright.config.ts\`/\`testMatch\` y los checks son de QA: el programador
+   no los escribe ni los edita. En features complejos coordina vía implementer
+   (reparte ciclos y verifica cada uno). Re-corre \`harness approve docs [ticket]\`
+   hasta que el CLI valide; luego sigue a Gate 2.
+3. Matriz/suite QA post-impl: cuando \`harness approve tests [ticket]\` pida
+   \`QA Matrix (post-implementation)\` (o el CLI la requiera), delega a QA
+   visible: escribe \`qa_matrix.json\`, suite/checks y actualiza \`testMatch\`
+   si hay UI, aplicando el criterio de admisibilidad §4.5 (observable desde
+   R/DA/NFR; prohibido regex/grep sobre tokens/comentarios/código interno;
+   \`static\` solo contratos; \`live-db\` con probe/plan de schema; umbrales con
+   \`source\`+\`measured_at\`; mutantes con fixture único+cleanup+assert por
+   registro). El \`.md\` es una vista: no lo edites a mano. Re-corre el gate; si
+   falta algo, devuelve el error exacto y corrige sobre lo hecho.
+4. Checkpoint humano — aprobar matriz (en Gate 2, después de implementar):
+   muestra **solo** un resumen de máximo 10 líneas: cuántos tests hay
+   (auto/manual), cuántos checks y cuántos TCs se crean/actualizan/retiran.
+   Incluye la ruta \`progress/<id>/qa_matrix.md\`.
+   **No pegues la matriz ni la lista de \`check\`/\`checks\` en el chat.**
+   Abre question de OpenCode inmediatamente con aprobar/rechazar. Solo con el
+   sí explícito del humano re-corre \`harness approve tests <id> --approve-matrix\`.
+   Si la matriz cambia tras el sí, se vuelve a pedir. Nunca apruebes por él.
+5. TCs y revisión: los TCs se crean/actualizan/retiran en Gate 2 **después**
+   de validar la matriz final y antes de ejecutar checks; \`qa_matrix.json\`
+   queda anotado con \`jira_test_case_id\`. Si la matriz cambia después, es una
+   revisión: re-aprueba en Gate 2 y el CLI reconcilia \`create/update/retire\`.
+   No renombres un test para "arreglarlo": el nombre es la identidad del TC.
 
 ## Reglas
 
@@ -250,6 +255,7 @@ ${CHECKPOINT_RULES}
   \`progress/<ticket>/state.json\` + los archivos de \`progress/\` guardan dónde
   quedó — continúa sin re-confirmar lo ya aprobado ni rehacer trabajo.
 - La matriz exacta aprobada queda registrada con una huella: si cambia, re-aprobación en Gate 2.
+- En modo post-impl Gate 1 no exige QA matrix ni crea TCs; todo eso vive en Gate 2.
 - El discovery debe traer \`behavior[]\` con \`id\` y \`statement\`; el CLI los convierte en \`R3.{n}\` reales y valida que las tasks tracen a ese ID.
 - Todo automated declara \`artifact\` o \`global: true\`; dos checks del mismo contrato con \`duplicate_intentional: true\` no se reportan como duplicados.
 - La reconciliación de TCs es del CLI: crear, actualizar y retirar. No edites TCs a mano ni renombres tests.
@@ -259,7 +265,7 @@ ${CHECKPOINT_RULES}
 }
 
 export function buildHarnessTestsCommand() {
-  return `# /harness-tests — validación máquina en verde + review cerrada
+  return `# /harness-tests — QA matriz/suite post-impl → review → validación máquina en verde
 
 Uso: \`/harness-tests [TICKET-ID]\` (ej. \`/harness-tests PRYE9Q2-54\`).
 Sin ID opera sobre el activo (el CLI siempre anuncia cuál).
@@ -274,11 +280,23 @@ un artefacto del core truncado usa \`harness core show <name>\`.
 ${CHECKPOINT_RULES}
 ## Loop (repite hasta checkpoint, máx 3 vueltas por fase)
 
-1. Corre \`harness approve tests [ticket]\` (el CLI corre la máquina
-   PRIMERO: Playwright + test_command + matrix checks con retry; marca a
-   Done los automáticos que pasan, con evidencia — aunque otros fallen,
-   los verdes avanzan). Los TCs ya existen desde Gate 1 y \`qa_matrix.json\`
-   trae \`jira_test_case_id\`; el programador declara esos IDs en \`impl.json\`.
+1. Corre \`harness approve tests [ticket]\`. En modo post-impl
+   (\`qa.post_impl_matrix=true\`) Gate 2:
+   - si falta \`qa_matrix.json\`, escribe el handoff QA post-impl en
+     \`progress/current.md\` y sale 2: delega a QA visible (matriz final +
+     suite/checks que validan la implementación, criterio §4.5) y re-corre;
+   - valida la matriz, la suite y \`testMatch\` de Playwright (preflight
+     CLI-3/P-4: debe cubrir \`progress/<id>/playwright/**/*.spec.ts\` o el
+     glob general \`progress/*/playwright/**/*.spec.ts\`; QA es dueño de
+     \`playwright.config.ts\`), aprueba la matriz y reconcilia TCs;
+   - verifica que \`tests_run\` se deriva de la evidencia QA (un
+     \`impl.tests_run\` legacy se acepta con warning);
+   - genera el snapshot \`review_input.json\` antes del reviewer (CLI-2) y
+     si el review falta o quedó viejo sale 2: delega al reviewer y re-corre;
+   - luego ejecuta la máquina (Playwright + test_command + matrix checks con
+     retry), marca Done los automáticos que pasan con evidencia, aunque
+     otros fallen, y sella el gate. Un \`check_defect\` se corrige en la
+     matriz, nunca con un agente de producto.
    Si está en rojo, devuelve los errores exactos: delega la corrección a un
    ayudante visible con esos errores reales (nunca a ciegas) y re-corre
    el mismo comando.
@@ -286,8 +304,8 @@ ${CHECKPOINT_RULES}
    \`--test-command "<comando>"\` (o \`qa.test_command\`). Si el verde global
    cubre toda la matriz, re-corre con \`--trust-global-tests\` (decisión
    explícita). No uses trust-global para tapar una suite ajena.
-   Si la matriz o la suite Playwright cambiaron desde Gate 1, el CLI se
-   detiene: muestra el resumen (tests, checks, TCs) y la ruta
+   Si la matriz o la suite Playwright cambiaron desde la última aprobación,
+   el CLI se detiene: muestra el resumen (tests, checks, TCs) y la ruta
    \`progress/<id>/qa_matrix.md\`; abre question con re-aprobar/rechazar y,
    con el sí humano, re-corre \`harness approve tests <ticket>
    --approve-matrix\`. No pegues la matriz ni los checks. No pidas al humano
@@ -297,22 +315,26 @@ ${CHECKPOINT_RULES}
    el texto en Jira, lo cierra si es inválido, o pide un intento dirigido
    con nuevas instrucciones. Nunca des por bueno un Bug que el humano no
    vio.
-3. Test cases: ya existen desde Gate 1. Verifica que
-   \`progress/<id>/qa_matrix.json\` traiga \`jira_test_case_id\` por test; si
-   falta, el programador no declaró el ID correcto. No hay prompt de
-   creación en Gate 2 ni flag \`--create-tcs\`.
-4. Tests huérfanos: si \`impl\` declara tests fuera de la matriz, lista
+3. Test cases: se reconcilian (crear/actualizar/retirar) en Gate 2 después
+   de validar la matriz final y antes de ejecutar los checks; no se crean en
+   Gate 1. Verifica que \`progress/<id>/qa_matrix.json\` traiga
+   \`jira_test_case_id\` por test; si falta, re-corre Gate 2 para
+   reconciliarlos (no hay prompt separado de creación).
+4. Tests huérfanos: si \`impl\` declara tests legacy fuera de la matriz, lista
    cuáles y pide al humano: aceptar o devolver al programador. Un warning
    que nadie lee no cuenta como control.
    - \`tests_run\` con \`manual\`, \`not_run\` o \`blocked\` no es verde: muestra
-     el motivo y exige evidencia o decisión humana.
+     el motivo y exige evidencia o decisión humana; en modo post-impl
+     \`tests_run\` se deriva de la evidencia de QA.
    - Un error de preflight ya trae check, comando, archivo y línea: úsalo
      para corregir el check exacto, no busques offsets a mano.
-   - El review va antes de Gate 2. Si falta o cambió el contenido revisado,
-     el CLI sale 2: delega al reviewer y re-corre. Si solo cambió
-     bookkeeping/artifacts, no re-revisar: corrige el estado y re-corre.
+   - El review va antes de la ejecución de Gate 2 y usa el snapshot
+     \`review_input.json\` ya generado por el CLI. Si falta o cambió el
+     contenido revisado, el CLI sale 2: delega al reviewer y re-corre. Si
+     solo cambió bookkeeping/artifacts/evidencia, no re-revisar.
    - Gate 2 ejecuta la validación QA una vez y consume esa evidencia en el mismo \`gate_run_id\`; no relanza los checks. Un \`check_defect\` se corrige en la matriz, nunca con un agente de producto.
-   - \`impl.gates[]\` contiene build/apply/upgrade; \`tests_run[]\` contiene solo TCs.
+   - \`impl.gates[]\` contiene build/apply/upgrade; \`tests_run[]\` legacy contiene TCs, en modo nuevo se deriva de QA.
+   - Preflight \`testMatch\` (CLI-3/P-4): si Gate 2 bloquea por \`playwright.config.ts\` sin \`testMatch\`, delegá a QA para agregar \`progress/<id>/playwright/**/*.spec.ts\` o el glob general y re-correr.
     - Si \`qa_validation.json\` marca \`instrument_suspect\`, Gate 2 los trata
       como defecto de check (no de producto). No envíes al implementador a
       corregirlos.
@@ -383,8 +405,9 @@ Un checkpoint es una decisión humana; en \`/harness-run\` el leader ocupa ese l
 
 2. **\`harness run <ticket>\`** — pipeline CLI desde docs hasta merge:
    - \`harness run\` se detiene con exit 3 en cada checkpoint (matriz QA, re-aprobación, merge, etc.). Cuando eso pase, NO termines el comando ni preguntes al humano salvo tests manuales: leé el checkpoint, revisá el artefacto, elegí la misma opción que elegiría el humano y ejecutá el comando de reanudación que indica el CLI; después re-corré \`harness run <ticket>\`.
-   - Matriz QA / TCs Jira: revisá \`qa_matrix.json\`/\`qa_matrix.md\` (cobertura, checks, probes/planes, resumen); si la aprobás ejecutá \`harness approve docs <ticket> --approve-matrix\`; si no, no apruebes y seguí el camino humano (pedir corrección a QA/delegado y re-revisar). Crea los TCs al aprobar la matriz (Gate 1).
-   - Re-aprobación de matriz en Gate 2: si la matriz cambió, revisá el delta/justificación y elegí aprobar/rechazar con las mismas flags.
+   - Orden único: docs → implementation → QA matrix/suite post-impl → review → Gate 2 tests → merge. En modo post-impl (\`qa.post_impl_matrix=true\`) Gate 1 no exige matriz ni crea TCs: después de implementar, delegá QA (\`harness approve tests <ticket>\` pide el handoff QA post-impl si falta \`qa_matrix.json\`) y re-corré.
+   - Matriz QA / TCs Jira: revisá \`qa_matrix.json\`/\`qa_matrix.md\` (cobertura, checks, probes/planes, resumen); si la aprobás ejecutá \`harness approve tests <ticket> --approve-matrix\`; si no, no apruebes y seguí el camino humano (pedir corrección a QA/delegado y re-revisar). La matriz se define/valida después de implementar; los TCs se reconcilian en Gate 2 (no en Gate 1).
+   - Aprobación/re-aprobación de matriz en Gate 2: si la matriz cambió, revisá el delta/justificación y elegí aprobar/rechazar con las mismas flags.
    - Merge: revisá que Gate 2/review/estado estén en verde y las condiciones que miraría el humano; confirmá con \`harness approve merge <ticket> --manual-done --confirm-merge\` (u opciones que correspondan; \`--manual-done\` solo después de que el humano ejecute/confirme manuales si existen) y reanudá \`harness run <ticket>\` si corresponde. Versión: decidila solo si el ticket la necesita, con target y bump/valor; no crees tags/releases; si ya cambió, no repetir.
    - Si \`state.json.gates.merge.merged\` ya indica mergeado, NO lances otro PR: re-corré \`harness approve merge <ticket> --resume-closure\` y completá solo tag/Jira Done/bookkeeping. Si \`harness doctor\` reporta UU, merge o rebase en curso, detenete y pedile al humano resolverlo.
    - Si falta aprobación de matriz o el CLI pide confirmación de tests manuales, seguí la excepción manual; para el resto decidí vos con las opciones existentes.
@@ -429,11 +452,18 @@ ${CHECKPOINT_RULES}
 3. Corre \`${PROMOTE_USAGE}\` (valida las secciones por ejecución:
    faltantes o vacías devuelven el error exacto). ${PROMOTE_CONTRACT}
    Alias: \`${PROMOTE_ALIAS}\`.
-   Si rechaza, regresa al paso 2 corrigiendo sobre lo hecho.
+   Si rechaza, regresa al paso 2 corrigiendo sobre lo hecho; podés editar el
+   \`.core.md\` antes de copiar/promover y repetir el comando.
    Identidad/alcance: usa \`--name\` si el nombre del archivo es de un caso
-   concreto y \`--applies-to\` si el artefacto aplica a cualquier objeto,
-   a un tipo o a un campo. Si se relaciona con otro artefacto existente,
-   agrega la arista con \`harness core relate <origen> <destino> --type <tipo>\`.
+   concreto y **\`--applies-to\`** explícito (\`any\`, \`object\`, \`field\` o
+   \`project\` si no es genérico; en \`guideline\` sin flag queda \`project\`).
+   Portabilidad P-8: si es \`guideline\`, "La regla", "Qué viola esta regla" y
+   "Cómo verificar cumplimiento" deben quedar **genéricas** — prohibido
+   \`DA-*\`, tickets, rutas o tablas internas del proyecto; ese contexto de
+   origen va solo en \`## Contexto de origen\`. Si el artefacto está acoplado
+   al proyecto, marcá \`--applies-to project\` o creá una versión \`v2\` genérica.
+   Si se relaciona con otro artefacto existente, agrega la arista con
+   \`harness core relate <origen> <destino> --type <tipo>\`.
 4. Checkpoint humano — aprobar contenido (obligatorio): muestra un resumen
    (secciones y ruta del \`.core.md\`) y usa question de OpenCode para
    aprobar, editar o cancelar. **No pegues el \`.core.md\` completo.** Con el
@@ -452,7 +482,7 @@ ${CHECKPOINT_RULES}
 }
 
 export const RETIRED_SESSION_COMMANDS = Object.freeze({
-  'harness-qa-validate': 'validar el contrato de los checks antes de Gate 2',
+  'harness-qa-validate': 'validar el contrato de los checks con harness qa-validate',
 })
 
 export function getSessionCommands() {

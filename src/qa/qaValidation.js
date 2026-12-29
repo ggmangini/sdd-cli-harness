@@ -304,6 +304,8 @@ export async function validateQaChecks(qaMatrix, cwd = process.cwd(), {
     // La etapa QA no tiene suite: los checks `test_result` se resuelven en
     // Gate 2, no se marcan como defecto.
     deferSuiteChecks: true,
+    // CLI-9: fast-fail de errores de instrumento repetidos (default true).
+    failFastInstrument: execution?.fail_fast_instrument !== false,
   })
   const result = matrixHasExclusive(qaMatrix)
     ? await withResourceLock(`matrix-${featureId}`, run, { cwd })

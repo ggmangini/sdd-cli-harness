@@ -9,7 +9,10 @@ export const ROLE_CAPABILITIES = Object.freeze({
   leader: ['orchestrate'],
   discovery: ['read_source', 'search_source', 'inspect_env', 'write_discovery', 'graphify_context', 'mcp_read'],
   spec_author: ['read_source', 'write_specs', 'graphify_context', 'mcp_read'],
-  arquitecto: ['read_source', 'write_architecture', 'graphify_context', 'write_core_artifact'],
+  // `write_core_artifact` es la capability que habilita `harness core-template*`
+  // (core_template en el contrato P-1). El arquitecto solo usa comandos
+  // `harness ...` explícitos: graphify/core/mcp read-only; sin shell genérico.
+  arquitecto: ['read_source', 'write_architecture', 'graphify_context', 'write_core_artifact', 'mcp_read'],
   implementer: ['read_source', 'write_source', 'run_checks', 'run_build', 'graphify_context', 'write_core_artifact', 'mcp_read'],
   programador: ['read_source', 'write_source', 'run_checks', 'run_build', 'db_query', 'graphify_context', 'write_core_artifact', 'mcp_read'],
   qa: ['read_source', 'write_matrix', 'run_checks', 'graphify_context', 'write_core_artifact', 'mcp_read'],

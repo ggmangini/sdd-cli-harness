@@ -6,13 +6,21 @@ import {
   reviewScopePaths,
   reviewScopeIssues,
 } from '../../src/qa/reviewFindings.js'
-import { reviewScopeEntries } from '../../src/qa/reviewScope.js'
+import { reviewScopeEntries, implProductContract } from '../../src/qa/reviewScope.js'
 
 const impl = {
   files_modified: ['docs/cli-criteria.md', 'src/app/feature.js'],
 }
 
 describe('review scope', () => {
+  test('CLI-2: implProductContract excluye evidencia y conserva el contrato de producto', () => {
+    const contract = implProductContract({
+      feature: 'P-1', files_modified: ['src/a.js'], status: 'complete',
+      tests_run: [{}], gates: [{}], artifacts: [], open_questions: [],
+    })
+    expect(contract).toEqual({ feature: 'P-1', files_modified: ['src/a.js'], status: 'complete' })
+  })
+
   test('extrae paths de evidence/description sin URLs', () => {
     expect(findingPaths({
       evidence: 'src/app/feature.js:12',

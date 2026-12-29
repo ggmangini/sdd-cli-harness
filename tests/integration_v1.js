@@ -1366,7 +1366,7 @@ await test('harness-run: start + pipeline con el leader en el rol del humano (ma
   assert(content.includes('El humano ejecuta y confirma los tests manuales'), 'Falta confirmación humana de manuales')
   assert(content.includes('exit 3'), 'Falta salida de checkpoint')
   assert(content.includes('--approve-matrix'), 'Falta aprobación de matriz')
-  assert(content.includes('Crea los TCs al aprobar la matriz'), 'Falta creación de TCs en Gate 1')
+  assert(content.includes('los TCs se reconcilian en Gate 2'), 'Falta creación/reconciliación de TCs en Gate 2')
   assert(content.includes('--manual-done --confirm-merge'), 'Falta confirmación del merge')
   assert(content.includes('/harness-docs') && content.includes('/harness-tests'),
     'Falta la alternativa humana con checkpoints')
@@ -1434,7 +1434,8 @@ await test('Barrido: bash coherente, secretos vetados, Jira saneado', async () =
   }
   assert(roles.programador.prompt.includes('environment variables'), 'programador sin veto de secretos')
   assert(roles.discovery.prompt.includes('environment variables'), 'discovery sin veto de secretos')
-  assert(!roles.arquitecto.prompt.includes('graphify-query'), 'arquitecto con bash imposible')
+  assert(roles.arquitecto.prompt.includes('Solo comandos `harness ...` listados; sin shell genérico'), 'arquitecto sin allowlist coherente (P-1)')
+  assert(!roles.arquitecto.prompt.includes('No tenés Bash ni MCP directo'), 'arquitecto con contradicción de permisos')
   // Anti-borrado: ningún agente con shell puede tocar git (el CLI es dueño).
   // Caso real: un agente corrió `reset --hard` y borró trabajo sin commitear.
   for (const name of ['programador', 'implementer', 'leader']) {

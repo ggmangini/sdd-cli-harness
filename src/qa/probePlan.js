@@ -2,7 +2,7 @@
 // indicar una verificación read-only concreta del schema físico.
 
 const GENERIC_RE = /^(?:n\/?a|none|todo|tbd|pendiente|ok|si|sí|ver|revisar|probar|validar|se\s+probar[aá]|se\s+verificar[aá]|a\s+definir)[\s.!?]*$/i
-const DB_SCHEMA_RE = /\b(?:select|information_schema|pg_catalog|pg_class|pg_namespace|pg_attribute|pragma|show\s+(?:columns|tables)|describe|table_name|column_name|constraint|system\.tables|schema)\b|\\d\s+\S+/i
+const DB_SCHEMA_RE = /\b(?:select|information_schema|pg_catalog|pg_class|pg_namespace|pg_constraint|pg_attribute|pg_indexes|pragma|show\s+(?:columns|tables)|describe|table_name|column_name|constraint|system\.tables|sqlite_master|qa\.introspection(?:\.command|\.mcp)?|schema)\b|\\d\s+\S+|\bmcp\b[^\n]*(?:metadata|schema|read[- ]?only|tool)/i
 
 export function probePlanIssues(test = {}, { type = null } = {}) {
   const raw = test?.probe_plan

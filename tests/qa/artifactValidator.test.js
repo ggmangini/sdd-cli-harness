@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { validateSpecs, validateQaMatrix, validateArchitectureDoc } from '../../src/qa/artifactValidator.js'
+import { validateSpecs, validateQaMatrix, validateArchitectureDoc, lessonEvidenceIssues } from '../../src/qa/artifactValidator.js'
 
 const validSpecs = {
   requirements: '# Requirements\n\n## R1 — Criterios\n\n- R1.1: THE SYSTEM SHALL crear un endpoint.\n',
@@ -142,11 +142,12 @@ describe('validateSpecs', () => {
     expect(errors.join(' ')).toContain('open question')
   })
 
-  test('A-22: rechaza tasks de implementación en un ticket read-only/spike', () => {
+  test('A-22: rechaza tasks de implementación en un ticket read-only/spike (metadata explícita)', () => {
     const errors = validateSpecs({
       requirements: '# Requirements\n\n## R1\n\n- R1.1: Spike read-only: no se modifica `src/`.\n',
       design: '# Design\n\n- Spike read-only; no se modifica `src/`.\n',
       tasks: '# Tasks\n\n- [ ] T1: Crear `src/foo.js` (traza: R1.1)\n',
+      readOnly: true,
     })
     expect(errors.join(' ')).toContain('read-only/spike')
   })
@@ -156,6 +157,26 @@ describe('validateSpecs', () => {
       requirements: '# Requirements\n\n## R1\n\n- R1.1: Spike read-only; documenta hallazgos.\n',
       design: '# Design\n\n- Spike read-only; salida en `docs/spike.md`.\n',
       tasks: '# Tasks\n\n- [ ] T1: Crear `docs/spike.md` con hallazgos (traza: R1.1)\n',
+      readOnly: true,
+    })
+    expect(errors.join(' ')).not.toContain('read-only/spike')
+  })
+
+  test('CLI-1: "MCP read-only" en design.md no activa modo read-only/spike', () => {
+    const errors = validateSpecs({
+      requirements: '# Requirements\n\n## R1\n\n- R1.1: Consultar el catálogo MCP read-only y crear la integración.\n',
+      design: '# Design\n\n- Integración con catálogo MCP read-only; crear `src/foo.js`.\n',
+      tasks: '# Tasks\n\n- [ ] T1: Crear `src/foo.js` (traza: R1.1)\n',
+      readOnly: false,
+    })
+    expect(errors.join(' ')).not.toContain('read-only/spike')
+  })
+
+  test('CLI-1: sin metadata read-only no se infiere modo read-only/spike del texto', () => {
+    const errors = validateSpecs({
+      requirements: '# Requirements\n\n## R1\n\n- R1.1: Spike read-only: no se modifica `src/`.\n',
+      design: '# Design\n\n- Spike read-only; no se modifica `src/`.\n',
+      tasks: '# Tasks\n\n- [ ] T1: Crear `src/foo.js` (traza: R1.1)\n',
     })
     expect(errors.join(' ')).not.toContain('read-only/spike')
   })
@@ -561,5 +582,35 @@ describe('validateQaMatrix', () => {
       manual_tests: [],
     }, { requirements, contractMode: 'strict' })
     expect(errors.join(' ')).toContain('result_threshold')
+  })
+})
+
+describe('P-3 lessons[].evidence', () => {
+  test('mensaje de error nombra el tipo esperado (array) y el campo', () => {
+    const errors = lessonEvidenceIssues({
+      lessons: [{ statement: 'x', evidence: 'docs/lecciones.md' }],
+    })
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('Expected array, received string')
+    expect(errors[0]).toContain('lessons[].evidence')
+  })
+
+  test('validateQaMatrix rechaza evidence string y acepta string[]', () => {
+    const bad = validateQaMatrix({
+      automated_tests: [{ name: 'AT-1', artifact: 'src/a.js', check: 'node -e "process.exit(0)"' }],
+      manual_tests: [],
+      lessons: [{ statement: 'x', evidence: 'no-es-array' }],
+    })
+    expect(bad.join(' ')).toContain('Expected array, received string (lessons[].evidence)')
+
+    const ok = validateQaMatrix({
+      automated_tests: [{
+        name: 'AT-1', artifact: 'src/a.js',
+        check: 'node -e "process.exit(require(\'fs\').existsSync(\'src/a.js\') ? 0 : 1)"',
+      }],
+      manual_tests: [],
+      lessons: [{ statement: 'x', evidence: ['docs/lecciones.md'] }],
+    })
+    expect(ok).toEqual([])
   })
 })

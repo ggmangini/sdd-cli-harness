@@ -13,8 +13,31 @@ import { testIsMutating } from './checkEffects.js'
 import { behavioralCoverage } from './behavioralCoverage.js'
 import { isMeasurableStatement } from '../specs/measurable.js'
 
+// P-3: `lessons[].evidence` es siempre `string[]`. El mensaje nombra el campo
+// y el tipo esperado para que el agente no lo confunda con un string.
+export function lessonEvidenceIssues(output, label = 'qa_matrix.json') {
+  const errors = []
+  const lessons = Array.isArray(output?.lessons) ? output.lessons : []
+  lessons.forEach((lesson, index) => {
+    if (!lesson || typeof lesson !== 'object') return
+    if (lesson.evidence === undefined) return
+    if (!Array.isArray(lesson.evidence)) {
+      const received = lesson.evidence === null ? 'null' : typeof lesson.evidence
+      errors.push(
+        `${label}: lessons[${index}].evidence: Expected array, received ${received} (lessons[].evidence)`
+      )
+      return
+    }
+    if (lesson.evidence.some(item => typeof item !== 'string')) {
+      errors.push(
+        `${label}: lessons[${index}].evidence: Expected array of strings (lessons[].evidence)`
+      )
+    }
+  })
+  return errors
+}
+
 const EXCLUDE_RE = /\b(no\s+tocar|do\s+not\s+touch|don'?t\s+touch|out\s+of\s+scope|fuera\s+de\s+alcance|no\s+modificar)\b/i
-const READ_ONLY_RE = /\b(read[- ]?only|solo\s+lectura|spike)\b|\bno\s+se\s+(?:crea|modifica)\s+ni\s+se\s+(?:crea|modifica)\b/i
 const IMPLEMENT_VERB_RE = /\b(crear|crea|crear\/modificar|modificar|modifica|implementar|implementa|a[ñn]adir|agregar|write|create|implement|modify|add)\b/i
 const SOURCE_PATH_RE = /\b(?:src|app|lib|packages|services|db|migrations|scripts|tests|test)\/[A-Za-z0-9._@%+\-/]+/g
 const CREATE_VERB_RE = /\b(crear|crea|nuevo|nueva|new|generar|generate|a[ñn]adir|agregar|add)\b/i
@@ -114,7 +137,16 @@ export function validateArchitectureDoc(architecture = '') {
   return errors
 }
 
-export function validateSpecs({ requirements = '', design = '', tasks = '', enforceMeasurable = true, cwd = null } = {}) {
+export function validateSpecs({
+  requirements = '',
+  design = '',
+  tasks = '',
+  enforceMeasurable = true,
+  cwd = null,
+  // Modo read-only/spike: SOLO metadata estructurada (state/discovery) o
+  // opción explícita. Nunca se infiere por palabras sueltas en el texto.
+  readOnly = false,
+} = {}) {
   const errors = []
   const req = String(requirements)
   const des = String(design)
@@ -202,8 +234,7 @@ export function validateSpecs({ requirements = '', design = '', tasks = '', enfo
       errors.push(`tasks.md: task traza a requisito inexistente (${missing.join(', ')}): ${line.trim()}`)
     }
   }
-  const readOnly = READ_ONLY_RE.test(req) || READ_ONLY_RE.test(des)
-  if (readOnly) {
+  if (readOnly === true) {
     for (const line of taskLines) {
       const positive = String(line).replace(/\bno\s+(crear|modificar|tocar|implementar|a[ñn]adir|agregar)\b/gi, '')
       const paths = [...positive.matchAll(new RegExp(SOURCE_PATH_RE.source, 'g'))].map(m => m[0])
@@ -247,6 +278,73 @@ export function validateSpecs({ requirements = '', design = '', tasks = '', enfo
 }
 
 const MAX_AUTOMATED_PER_ARTIFACT = 3
+
+// §4.5/D4: un check no puede verificar "cómo se implementó" (regex/grep sobre
+// tokens, comentarios, nombres internos o texto del código). Los contratos
+// estáticos legítimos se validan parseando manifiesto/JSON/AST/schema.
+const FORBIDDEN_INSPECTION_RE = /\b(?:grep|egrep|fgrep|rg|ripgrep|findstr|Select-String)\b/i
+const FILE_READ_IN_COMMAND_RE = /\b(?:readFileSync|readFile|Get-Content|cat)\b/i
+const REGEX_USE_IN_COMMAND_RE = /\bnew\s+RegExp\s*\(|\.(?:test|match|matchAll)\s*\(|\/[^/\n]+\/[gimsuy]*\.(?:test|exec)\s*\(/
+
+export function implementationInspectionIssue(command) {
+  const cmd = String(command ?? '')
+  if (!cmd.trim()) return null
+  if (FORBIDDEN_INSPECTION_RE.test(cmd)) {
+    return 'usa grep/rg/findstr/Select-String sobre texto o código'
+  }
+  if (FILE_READ_IN_COMMAND_RE.test(cmd) && REGEX_USE_IN_COMMAND_RE.test(cmd)) {
+    return 'lee un archivo y aplica regex/match sobre su contenido (tokens/comentarios/estructura)'
+  }
+  return null
+}
+
+export function admissibilityIssues(qaMatrix = {}, { requirements = '' } = {}) {
+  const errors = []
+  const automated = Array.isArray(qaMatrix?.automated_tests) ? qaMatrix.automated_tests : []
+  const requirementIds = extractRequirementIds(requirements)
+  for (const test of automated) {
+    const name = String(test?.name ?? '').trim() || 'sin-nombre'
+    const covers = declaredCovers(test)
+    if (covers.length === 0) {
+      errors.push(
+        `qa_matrix.json: "${name}" no declara "covers" (§4.5): todo automated_tests[].covers debe trazar a un R{n} existente.`
+      )
+    } else if (requirementIds.size > 0) {
+      const unknown = covers.filter(ref => !requirementExists(requirementIds, ref))
+      if (unknown.length > 0) {
+        errors.push(
+          `qa_matrix.json: "${name}" cubre requisitos inexistentes (§4.5): ${unknown.join(', ')}.`
+        )
+      }
+    }
+    for (const entry of testCheckEntries(test)) {
+      const command = typeof entry === 'string' ? entry : entry?.command
+      if (!command) continue
+      const issue = implementationInspectionIssue(command)
+      if (issue) {
+        errors.push(
+          `qa_matrix.json: "${name}" check prohibido (§4.5/D4): ${issue}. ` +
+          'Verificá un criterio observable de R/DA/NFR; prohibido regex/grep sobre tokens, comentarios, nombres internos o estructura del código. ' +
+          'Usá `static` solo para contratos reales (manifiesto/JSON/AST/schema) o un check vivo.'
+        )
+      }
+    }
+    const threshold = String(test?.result_threshold ?? '').trim()
+    const resultKind = String(test?.result_kind ?? '').trim()
+    if (threshold || ['security', 'coverage'].includes(resultKind)) {
+      const source = Array.isArray(test?.source)
+        ? test.source.map(String).filter(Boolean)
+        : String(test?.source ?? '').split(/[,\s]+/).filter(Boolean)
+      const measuredAt = String(test?.measured_at ?? '').trim()
+      if (source.length === 0 || !measuredAt) {
+        errors.push(
+          `qa_matrix.json: "${name}" declara umbral/resultado medible sin "source" y "measured_at" (§4.5.6; o es Open question).`
+        )
+      }
+    }
+  }
+  return errors
+}
 
 export function declaredCovers(test = {}) {
   const raw = test?.covers
@@ -357,10 +455,12 @@ export function validateQaMatrix(qaMatrix = {}, {
   cwd = process.cwd(),
   contractMode = 'legacy',
   execution = null,
+  postImplMatrix = false,
 } = {}) {
   const errors = []
   const automated = Array.isArray(qaMatrix?.automated_tests) ? qaMatrix.automated_tests : []
   const manual = Array.isArray(qaMatrix?.manual_tests) ? qaMatrix.manual_tests : []
+  errors.push(...lessonEvidenceIssues(qaMatrix, 'qa_matrix.json'))
   const requirementIds = extractRequirementIds(requirements)
   const covered = new Set()
   const artifactGroups = new Map()
@@ -517,7 +617,11 @@ export function validateQaMatrix(qaMatrix = {}, {
     }
   }
 
-  if (contractMode === 'strict') {
+  if (postImplMatrix) {
+    errors.push(...admissibilityIssues(qaMatrix, { requirements }))
+  }
+
+  if (contractMode === 'strict' || postImplMatrix) {
     for (const row of behavioralCoverage(qaMatrix).gaps) {
       errors.push(
         `qa_matrix.json: ${row.requirement} es comportamiento y solo tiene checks static ` +

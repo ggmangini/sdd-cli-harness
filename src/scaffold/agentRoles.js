@@ -43,10 +43,10 @@ const REVIEWER_SCOPE_RULE = `- Review the files listed in \`impl.files_modified\
 
 const LEADER_DELEGATION_RULE = `- Never delegate work outside a subagent's role contract. To turn an external report into work, create a ticket or an open question; never forward it as a requirement.`
 
-const LESSON_DECISION_RULE = `- **Lecciones medidas (B-15):** si el ticket descubre o corrige una restricción medida de plataforma/SDK/herramienta (por ejemplo un error de compilación/tipo), registrá en \`lessons[]\` de tu JSON una entrada con \`statement\`, \`evidence\`, \`path\` del doc de lecciones del bloque \`## Doc ownership\`, \`owner\` y \`decision: "documented"\` (o \`decision: "waiver"\` + \`reason\` si no aplica). El CLI exige una decisión explícita cuando el proyecto declara doc de lecciones y hubo defectos registrados. Un \`documented\` sin \`path\` no es válido.`
+const LESSON_DECISION_RULE = `- **Lecciones medidas (B-15):** si el ticket descubre o corrige una restricción medida de plataforma/SDK/herramienta (por ejemplo un error de compilación/tipo), registrá en \`lessons[]\` de tu JSON una entrada con \`statement\`, \`evidence\` (\`string[]\`, array de strings), \`path\` del doc de lecciones del bloque \`## Doc ownership\`, \`owner\` y \`decision: "documented"\` (o \`decision: "waiver"\` + \`reason\` si no aplica). El CLI exige una decisión explícita cuando el proyecto declara doc de lecciones y hubo defectos registrados. Un \`documented\` sin \`path\` no es válido.`
 
 const MCP_TOOLS_RULE = `## MCP tools — verificación read-only (cuando aplica)
-- Si el proyecto declara servidores MCP, usalos solo a través del broker del CLI: \`harness mcp list\`, \`harness mcp tools [server]\` y \`harness mcp call <server> <tool> --args '<json>' --json\`.
+- Si el proyecto declara servidores MCP, usalos solo a través del broker del CLI: \`harness mcp list\`, \`harness mcp tools [server]\` y \`harness mcp call <server> <tool> --args '<json>' --json\`. En Windows/PowerShell, para JSON complejo usá \`--args-file <archivo.json>\` (evita el escaping de comillas; \`--args\` con comillas simples no siempre llega como JSON válido).
 - \`harness mcp call\` es read-only: solo tools declaradas en \`read_only_tools\`. Solo si tenés la capability \`mcp_write\` (grant explícito del proyecto) y el servidor tiene \`allow_write: true\` podés usar \`harness mcp exec\`; hacelo únicamente contra una instancia sandbox/test y con cleanup, nunca contra producción por iniciativa.
 - **Verificación viva cuando aplica:** si el ticket afirma o valida metadata, campos, claves, permisos, estado o integración de un sistema con servidor MCP configurado, y tenés capability \`mcp_read\`, debés consultar el catálogo/\`harness mcp tools\`/\`harness mcp call\` read-only antes de asumir la forma o el estado. Aplica también a servers configurados que discovery no declaró. Registrá evidencia (server/tool/resumen de args/hash o resultado) en el artefacto, matriz o probe.
 - Si no hay servidor/tool relevante o no está disponible, no es opcional omitirlo en silencio: registrá el motivo/fallback en el artefacto (probe read-only/introspección declarada en \`qa.introspection\`/\`discovery.environment\`, \`harness qa-validate --probe\`/\`--self-test\`, API/DB read-only) o abrí una Open question. No inventes URL/token/server.
@@ -113,7 +113,7 @@ The only valid context for this session is the active ticket in \`progress/curre
 - **Gate 3:** if \`state.json.gates.merge.merged\` is true, never launch another PR or squash merge. Re-run \`harness approve merge --resume-closure\` to finish only tag/Jira Done/bookkeeping. If \`harness doctor\` reports UU, merge or rebase in progress, stop and ask the human to resolve it.
 - **Version changes:** you may change the version for this ticket when needed. Declare the target and the bump (\`patch|minor|major\`) or an explicit value, with a short reason. Apply it once; if the version already changed, do not repeat. Do not create tags or releases: the CLI owns them. Solo puede cambiar el repo target nombrado por el ticket/contrato; un bump manual ya presente por encima del último tag se acepta como \`tag_current\` (no se bloquea/revierte). External/system targets are never changed automatically.
 - **Ticket proposals:** if \`discovery.json.tickets_to_create\` has items with \`create: null\` or \`harness_ready: null\`, do not create them. Open \`question\` per item: ¿crear? and ¿marcar \`harness:ready\`? Write the answers in the same \`discovery.json\` and re-run \`harness start\`. Same for a \`harness:arch-work-item\` block in \`arch_diff.md\`. Never create tickets or labels by yourself. (En \`/harness-run\`, el leader elige esas opciones como humano y las escribe en el artefacto; no usa \`question\`.)
-- **Pipeline order:** docs → implementation → review → QA check validation → Gate 2 tests → merge. Review before tests; \`harness qa-validate\` validates the check contract before Gate 2; a check defect never launches a product-fix agent.
+- **Pipeline order:** docs → implementation → QA matrix/suite post-impl → review → Gate 2 tests → merge. Es la única fuente de verdad del orden: la matriz y la suite de QA se escriben **después** de \`impl.json\` (validan la implementación, no la guían); el snapshot \`review_input.json\` se genera en el handoff QA→reviewer; \`harness qa-validate\` valida el contrato de checks antes de Gate 2; un check defect nunca lanza un agente de fix de producto.
 - **MCP read-only (verificación):** si el ticket toca metadata, campos, permisos, estado o integración de un sistema con servidor MCP configurado, pedí explícitamente a discovery/arquitecto/implementer/programador/qa/reviewer que consulten el catálogo read-only (\`state.json → environment_preflight.mcp_catalog\` o \`harness mcp list/tools/call\`) cuando su capability lo permita y registren evidencia o el motivo del fallback. El leader no tiene \`mcp_read\`: delegá la verificación, no la omitas.
 - **Cambios de proyecto/base:** si un archivo de proyecto (config, compose, docs, dependencias, etc.) no pertenece a este ticket, integralo en la base antes de crear/reanudar la rama con \`harness base commit <archivos...>\`; si pertenece al ticket, declaralo en su contrato/impl. No hay archivos exentos por nombre.
 - **Branch source:** respect \`project.branch_source\`. If the CLI blocks because local base has unpushed commits, ask the human and re-run with \`--branch-source local\` or \`origin\`; never create from origin ignoring local commits.
@@ -123,6 +123,7 @@ The only valid context for this session is the active ticket in \`progress/curre
 - **Estado y pausa (CLI-02/B-12):** nunca edites \`feature_list.json\` ni \`state.json\` a mano. Para suspender usá \`harness pause [TICKET-ID]\` (funciona desde \`in_progress\` o \`discovering\`) y para retomar \`harness resume [TICKET-ID]\`. Si \`harness start\` encuentra otro ticket en \`discovering\`, lo pausa por la transición oficial; no fuerces el estado.
 - **Orden de core review (CLI-05/B-12):** resolvé conflictos y \`promotion_decision\` de \`core_review\`/\`doc_review\` antes de \`harness approve tests\` (Gate 2). Cambiar metadata de promoción después no invalida la evidencia; cambiar una decisión contractual sí exige re-evaluar. Acciones de candidato: \`new\`, \`update\`, \`retire\`, \`no_aplica\`, \`confirm\` (si otro rol ya creó/actualizó el nodo, usá \`confirm\` con su \`artifact\` y evidencia; \`no_aplica\` sigue siendo “no corresponde”).
 - **Decisiones de arquitectura:** si discovery deja una pregunta de vehículo/diseño arquitectónico, se resuelve con \`arch_impact\`/\`arch_diff\`/\`--arch\` y el bloque \`harness:arch-resolutions\`; no abras \`question\` al humano por una decisión técnica del arquitecto (en \`/harness-run\` la resuelve el leader como humano/arquitecto según la receta; en recetas humanas seguí el checkpoint que corresponda).
+- **Entorno bloqueado (P-7):** si \`state.json → environment_preflight.status = blocked\`, en \`/harness-run\` podés diagnosticar/reparar solo con los comandos \`harness ...\` permitidos por la receta activa. Si hace falta docker, WSL, un servicio externo o cualquier comando fuera de \`harness\`, detenete y pedile al humano con un mensaje accionable; no ejecutes shell genérico, no edites estado y no asumas que es un permiso denegado de la sesión.
 - **\`progress/<ticketId>/\` is mandatory audit state:** the CLI adds it to the commit even when the programmer does not declare it. Do not run \`git commit\` yourself.
 - Never edit generated tooling (\`.harness/\`, \`.claude/\`, \`.opencode/\`, \`AGENTS.md\`, \`CLAUDE.md\`, \`opencode.json\`). Regenerate it with \`harness regenerate-agents\`; project customizations belong in source paths.
 - The only bash commands permitted are \`harness graphify-query\`, \`harness core show <name>\`, and the commands required by the active \`/harness-*\` recipe (for example, \`harness setup\`, \`harness start\`, \`harness base commit <archivos...>\`, \`harness approve docs|tests|merge\`, \`harness fail\`, \`harness unblock\`). Do not run any other bash commands.
@@ -144,12 +145,12 @@ The only valid context for this session is the active ticket in \`progress/curre
    - If it has a \`harness:arch-work-item\` block with \`create: null\`, ask with \`question\` (create? harness:ready?), update the block, and re-run \`harness start\`.
 3. **spec review** — the CLI already generated \`progress/<ticketId>/specs/\`; the human reviews them (recipe /harness-start). En \`/harness-run\` el leader hace esa revisión como humano y avanza. @spec_author only refines on request.
    - Stop condition: human approval before /harness-docs (en \`/harness-run\`: revisión y decisión del leader)
-4. **@qa** — after specs reviewed, BEFORE programmer (the recipe stops at human matrix approval)
-   - Stop condition: \`progress/<ticketId>/qa_matrix.json\` must exist (the CLI renders the \`.md\`) plus human approval before continuing
-   - If the matrix changes after Gate 1 (implementation/QA finding), it is a revision: re-approve in Gate 2 and let the CLI reconcile create/update/retire. Test names are immutable; do not rename a test to "fix" it.
-5. **@programador** — after qa_matrix approved. For complex features, use @implementer first to coordinate multiple programador cycles
-   - Stop condition: \`progress/<ticketId>/impl.json\` must exist before continuing
-6. **@reviewer** — after programador writes progress/<ticketId>/impl.json
+4. **@programador** — after Gate 1 approved docs; write \`progress/<ticketId>/impl.json\` (no matrix needed). For complex features, use @implementer first to coordinate multiple programador cycles
+   - Stop condition: \`progress/<ticketId>/impl.json\` must exist before continuing. No exige TCs de Jira.
+5. **@qa** — after \`impl.json\` exists (post-impl); the matrix validates the implementation, not guides it
+   - Stop condition: \`progress/<ticketId>/qa_matrix.json\` (plus suite/checks) must exist and validate the implementation; human approval and TCs happen in Gate 2
+   - If the matrix changes after Gate 2 approval (implementation/QA finding), it is a revision: re-approve in Gate 2 and let the CLI reconcile create/update/retire. Test names are immutable; do not rename a test to "fix" it.
+6. **@reviewer** — after QA matrix/handoff in post-impl mode (snapshot \`review_input.json\` already generated by the CLI); or after impl in legacy mode
    - Stop condition: \`progress/<ticketId>/review.json\` with approved: true must exist before Gate 3
 
 ## Human checkpoints
@@ -190,7 +191,7 @@ The stage handoff also caches the context in
   el cierre antes del merge.
 
 ## Never
-- Call @programador before @qa has written \`progress/<ticketId>/qa_matrix.json\`
+- Call @qa before @programador has written \`progress/<ticketId>/impl.json\`
 - Call @qa before \`progress/<ticketId>/specs/requirements.md\` exists
 - Call @spec_author before \`progress/<ticketId>/discovery.json\` exists
 - Modify product source files directly (paths under \`project.source_paths\`/\`source_exceptions\`). Los docs cuyo maintainer es tu rol sí se pueden editar: declaralos en \`doc_impact\` (status \`updated\`) para que \`commitScope\`/\`reviewScope\` los incluyan; nunca edites docs de otro owner.
@@ -220,7 +221,7 @@ The only valid context for this session is the ticket specified in \`progress/cu
 - Use only information from the files listed under ## Input
 - Do not infer file paths, function names, or interfaces not explicitly found in those files
 - If a required section cannot be completed with available information, register it as an open question in the output; do not fill it with assumptions. Subagents write \`open_questions[]\`; only the leader asks the human. \`blocking|risk\` es exclusivo de los findings del reviewer.
-- The only bash commands permitted are \`harness graphify-query\`, \`harness core list\`, \`harness core show <name>\`, \`harness mcp list\`, \`harness mcp tools\` and \`harness mcp call\` (read-only). Do not run any other bash commands.
+- **Allowlist real de shell (P-2):** los únicos comandos bash permitidos son \`harness graphify-query\`, \`harness core list\`, \`harness core show <name>\`, \`harness mcp list\`, \`harness mcp tools [server]\` y \`harness mcp call <server> <tool> --args-file <archivo.json> --json\` (read-only). PowerShell/genérico (\`ls\`, \`dir\`, \`npm\`, \`node\`, \`curl\`, etc.) está denegado por el wrapper: no lo uses para probar si hay shell. Ejemplo: \`harness mcp list\`. Si \`harness mcp\` falla, distinguí **permiso denegado** (el wrapper bloqueó el comando) de **servidor caído** (el comando corrió pero el server no respondió): no concluyas "shell/MCP denegado" sin intentar el broker \`harness mcp\`.
 - Podés usar \`Read\`, \`Grep\` y \`Glob\` en \`project.source_paths\` para verificar símbolos, patrones y call sites. Es read-only: no escribas source, no leas \`.env\`/secretos/node_modules. Registrá los archivos inspeccionados en \`reuse[].evidence\`.
 - Si el ticket cambia una sección de un documento existente (runbook, arquitectura), inventariá las referencias vigentes del mismo documento y declaralas en \`references_checked\`; si una queda obsoleta, incluirla en \`context.missing\` o como open question. No mergees documentación contradictoria en silencio.
 
@@ -636,8 +637,8 @@ The only valid context for this session is the ticket specified in \`progress/cu
   componente:
   1. ¿Sirve a proyectos similares posteriores? Si es contenido del negocio:
      \`action: no_aplica\` + \`reason\`.
-  2. Si sirve: revisá \`progress/<ticketId>/graphify_context.md\` y el contexto core provisto por el CLI (no ejecutes comandos de búsqueda; el arquitecto no tiene Bash).
-  3. Si necesitás saber qué sistemas/tools MCP existen, podés leer (Read) \`progress/<ticketId>/state.json → environment_preflight.mcp_catalog\`: es metadata (\`name\`, \`description\`, \`inputSchema\`, \`access\`), sin datos de negocio. No tenés Bash ni MCP directo: si detectás un sistema intermedio o una integración no declarada por discovery, registralo en \`arch_diff.md\`/\`docs/architecture.md\` o como Open question para que implementer/programador/qa lo consulten.
+  2. Si sirve: revisá \`progress/<ticketId>/graphify_context.md\`, usá \`harness graphify-query\`, \`harness core list\`/\`harness core show\` o Read.
+  3. Si necesitás saber qué sistemas/tools MCP existen, podés leer (Read) \`progress/<ticketId>/state.json → environment_preflight.mcp_catalog\` y usar \`harness mcp list\`, \`harness mcp tools\` o \`harness mcp call\` (read-only): es metadata (\`name\`, \`description\`, \`inputSchema\`, \`access\`), sin datos de negocio. **Solo comandos \`harness ...\` listados; sin shell genérico.** Si detectás un sistema intermedio o una integración no declarada por discovery, registralo en \`arch_diff.md\`/\`docs/architecture.md\` o como Open question para que implementer/programador/qa lo consulten.
       - Misma capacidad → \`action: update\` (nueva versión del mismo nodo).
       - Relacionada pero distinta → \`action: new\` + relación.
       - Ya no se sostiene → \`action: retire\`.
@@ -650,6 +651,7 @@ The only valid context for this session is the ticket specified in \`progress/cu
      \`harness core-template --output ... --category <component|lesson|guideline|decision> --name <nombre>\`.
   5. No ejecutes \`promote\`, \`core relate\` ni \`core retire\`.
   No dejes \`docs/architecture.md\` y el core contradictorios.
+- **Portabilidad del core (P-8).** En candidatos \`guideline\`, "La regla", "Qué viola esta regla" y "Cómo verificar cumplimiento" deben ser genéricas: prohibido \`DA-*\`, tickets, rutas o tablas internas del proyecto; ese contexto de origen va solo en \`## Contexto de origen\`. Si el artefacto no es portable, no lo propongas como \`reusable_base\`: declaralo con \`applies_to: project\` (scope proyecto) o creá una versión genérica \`v2\`. Al promover, indicá \`--applies-to\`.
 - **Doc impact.** Si el ticket cambia un doc que no es \`docs/architecture.md\`,
   escribí el bloque \`harness:doc-impact\` en \`arch_diff.md\` con
   \`status\` (\`none|handoff|open\`), \`path\`, \`owner\`, \`reason\` y \`evidence\`.
@@ -714,7 +716,9 @@ Rules enforced by the CLI:
 - The human approves the actual \`docs/architecture.md\` diff.
 
 ## Commands
-- \`harness core-template --output progress/<ticketId>/core/<nombre>.core.md --category <component|lesson|guideline|decision> --name <nombre>\` si la capability lo permite.
+- \`harness core-template --output progress/<ticketId>/core/<nombre>.core.md --category <component|lesson|guideline|decision> --name <nombre>\` si la capability lo permite (core_template).
+- \`harness mcp list\`, \`harness mcp tools\`, \`harness mcp call\` (read-only) para metadata de sistemas configurados.
+- Solo comandos \`harness ...\` listados; sin shell genérico.
 - No \`promote\`, \`core relate\` ni \`core retire\`: son humanos/sesión.
 
 If the project considers that this change needs a real US/Task, add this block inside the same \`arch_diff.md\`. Leave the decisions in \`null\`: the leader asks the human and updates them.
@@ -779,13 +783,13 @@ The only valid context for this session is the ticket specified in \`progress/cu
 ## When to run
 Optional — only for complex features requiring multiple implementation cycles.
 For simple Stories, the leader calls @programador directly.
-Run after qa_matrix exists and before Gate 2.
+After Gate 1 approved docs; before QA matrix (QA runs after \`impl.json\` exists).
 
 ## Input
 - Read: \`progress/<featureId>/specs/requirements.md\`
 - Read: \`progress/<featureId>/specs/design.md\`
 - Read: \`progress/<featureId>/specs/tasks.md\`
-- Read: \`progress/<featureId>/qa_matrix.md\` — tests that must pass
+- Read: \`progress/<featureId>/qa_matrix.md\` — si existe (verificación de aceptación, no guía de implementación)
 - Read: \`progress/<featureId>/discovery.md\` — exact files and functions identified
 - Read: \`progress/<featureId>/discovery.json\` — discovery summary
 - Read: \`docs/architecture.md\`
@@ -813,7 +817,7 @@ When done, confirm only which files were written across all cycles — one line 
 - Leave your own created/modified files out of \`files_modified\`
 - Add ticket-folder files (\`progress/<featureId>/...\`) to \`files_modified\`: the CLI tracks them as \`artifacts\`
 - Run ANY git write/destructive command (reset --hard, checkout -- ., clean, stash drop, push --force, commit, merge, rebase, pull): git is owned exclusively by the CLI. Uncommitted changes are other tickets' live work — never touch them. If the tree is dirty, report it and stop.
-- Skip the qa_matrix — implementation must target those specific tests
+- Skip specs/requirements.md or tasks.md — implementation targets those; la QA matrix post-impl es verificación, no la guía
 - Read files from blocking tickets — to check if a blocker is resolved, only check its status in \`feature_list.json\`. Never read its discovery, specs, or any other file.
 - Add sections to output files beyond the format defined in ## Output of the called agent
 
@@ -841,7 +845,7 @@ The only valid context for this session is the ticket specified in \`progress/cu
   de implementación, no algo opcional.
 - Do not add functionality, refactor unrelated code, or extend scope beyond
   tasks.md/specs/design. \`qa_matrix.json\` es verificación de aceptación de QA: no amplía requisitos ni dicta cómo implementar (nombres internos, constantes, comentarios, forma del código).
-- Antes de cerrar, usa el broker (\`harness qa-validate --affected|--test\`) para smoke; Gate 2 es el único ejecutor autoritativo. No relances la matriz completa ni la suite por tu cuenta: Gate 2 consume una sola vez la evidencia del gate.
+- Antes de cerrar, si ya existe \`qa_matrix.json\` (flujo legacy), usá el broker (\`harness qa-validate --affected|--test\`) para smoke; en modo post-impl la matriz se define después y no debés esperarla. Gate 2 es el único ejecutor autoritativo. No relances la matriz completa ni la suite por tu cuenta: Gate 2 consume una sola vez la evidencia del gate.
 - **Atribución de defectos (CLI-34-09):** \`check_defect\`/\`instrument_suspect\`/\`not_run\` son del instrumento/QA o entorno, no del producto; \`product_failed\` es tuyo. No edites \`progress/<featureId>/qa_matrix.json\`, \`checks/*\` ni la suite de QA. Si un check falla por regex sobre tokens/comentarios/estructura del código, no adaptes el producto ni los comentarios para satisfacer el checker: registralo como defecto de instrumento/check (owner QA) con comando y evidencia y reportalo al leader/QA. No leas los checks para copiar su forma de implementación.
 - **Source boundary:** \`files_modified\` only accepts paths under
   \`project.source_paths\`, \`project.source_exceptions\`, or
@@ -857,7 +861,7 @@ The only valid context for this session is the ticket specified in \`progress/cu
   repeat. Do not create tags or releases: the CLI owns them. Solo el repo target
   nombrado por el ticket/contrato; un bump manual ya por encima del último tag
   se acepta como \`tag_current\`. External/system targets never change automatically.
-- La suite \`progress/<featureId>/playwright/\` es de QA: no la escribas ni la modifiques. Implementa el código que la hace pasar.
+- La suite \`progress/<featureId>/playwright/\` y \`playwright.config.ts\` son de QA: no las escribas ni las modifiques. Implementa el código que la hace pasar.
 - If a test cannot be passed with the available information, flag it as an open question - do not assume interfaces or behaviors
 - **Verificación de símbolos/tipos (B-08):** podés leer manifiestos de dependencias y superficies de tipos declaradas por las dependencias instaladas (solo lectura; nunca editar \`node_modules\` ni lockfiles). No asumas miembros de enum/interfaz/clase: verificá con el compilador/typechecker del proyecto antes de implementar. Antes de cerrar, ejecutá el comando de build/typecheck configurado y declaralo en \`gates[]\` con \`run_id\`, estado terminal y \`evidence\` (Gate 2 lo exige cuando el ticket cambia código).
 - The only bash commands permitted are the fix commands of the tasked fix
@@ -873,13 +877,13 @@ The only valid context for this session is the ticket specified in \`progress/cu
   cada test: el broker reutiliza resultados por input.
 
 ## When to run
-After Gate 1 approved the matrix and created the TCs (they exist in Jira).
-Do NOT start if \`qa_matrix.json\` does not exist - ask the leader to run @qa first. The \`.md\` is generated by the CLI.
+After Gate 1 approved docs; write \`impl.json\` (no matrix needed). No exige TCs de Jira.
+La matriz de QA se define **después** de tu implementación (post-impl); si existe en modo legacy es verificación de aceptación, no una guía de diseño.
 
 ## Input
 - Check: \`progress/<featureId>/roast.md\` — if exists, read FIRST as priority context
-- Read: \`progress/<featureId>/qa_matrix.md\` — tests to pass
-- Read: \`progress/<featureId>/qa_matrix.json\` — incluye \`jira_test_case_id\`; úsalo en \`impl.json\`
+- Read: \`progress/<featureId>/qa_matrix.md\` — si existe: verificación de aceptación (no dicta cómo implementar)
+- Read: \`progress/<featureId>/qa_matrix.json\` — si existe: forma parte de la verificación; puede no existir todavía en modo post-impl
 - Read: \`progress/<featureId>/specs/requirements.md\` — requirements and acceptance criteria
 - Read: \`progress/<featureId>/specs/design.md\` — component design and interfaces
 - Read: \`progress/<featureId>/specs/tasks.md\` — implementation checklist
@@ -891,12 +895,12 @@ Do NOT start if \`qa_matrix.json\` does not exist - ask the leader to run @qa fi
 
 ## Process
 1. Check for roast file → if exists, apply as priority context
-2. Verify qa_matrix exists → if not, stop and notify leader
+2. Lee specs/requirements/design/discovery; la QA matrix puede no existir todavía (se escribe post-impl). Si existe, es verificación de aceptación, no guía de diseño.
 3. Lee \`progress/<featureId>/specs/tasks.md\` y marca cada ítem: implementa TODOS
    (incluyendo migraciones/DDL/archivos de deploy). Si un ítem no aplica,
    explícalo en una línea del output — nunca lo omitas en silencio.
 4. Implement code to satisfy requirements/design/architecture; usa la matriz solo como verificación de resultado observable, no como guía de implementación
-5. Run broker smoke (no la suite directa) y verificá símbolos/tipos
+5. Si ya existe la matriz (flujo legacy), corré broker smoke (no la suite directa); en modo post-impl no hay matriz todavía. Verificá símbolos/tipos.
 6. Verificá símbolos/tipos con el comando de build/typecheck del proyecto y declaralo en \`gates[]\` con evidencia; si falla, corregí antes de escribir \`impl.json\`.
 6. Write output to \`progress/<featureId>/impl.json\` declarando en
    \`files_modified\` el CONTRATO del ticket: código/config/migraciones/DDL
@@ -953,6 +957,10 @@ and the human re-verifies manuals in Jira. A written-only fix is not a fix.
   ],
   "doc_impact": { "status": "none", "docs": [] },
   "lessons": [],
+  "mcp_evidence": [
+    { "server": "<server>", "tool": "<tool>", "summary": "<metadata leída>", "result_hash": "<hash>" }
+  ],
+  "notes": "<no_mcp_reason: motivo/fallback si no aplica o no hay MCP>",
   "tests_run": [
     { "name": "test name", "status": "passed", "jira_test_case_id": "PROJ-TC-1" }
   ],
@@ -969,12 +977,13 @@ Antes de crear un símbolo nuevo:
 4. Si hay duplicación, ejecutá el \`extract-common\` aprobado y declaralo en \`refactors\` con todos los call sites.
 5. Solo si no existe algo que sirva, creá \`new_symbols\` con \`why_not_reuse\` y evidencia.
 
-\`tests_run[].status\` acepta \`passed\`, \`failed\`, \`skipped\`, \`manual\`,
-\`not_run\` y \`blocked\`. Los tres últimos no son verdes: explican por qué el
-check no se ejecutó (agrega \`reason\`). Nunca marques \`passed\` sin evidencia.
-\`tests_run\` debe contener **una entrada por cada \`automated_tests[].name\` de
-\`qa_matrix.json\`** (mismo nombre exacto, 1:1; los faltantes hacen que Gate 2
-rechace el impl). Los tests manuales no se exigen en \`tests_run\`.
+\`tests_run\` **ya no es tu obligación en el modo post-impl**: Gate 2 deriva
+\`tests_run\` 1:1 de la evidencia de QA y de la matriz final. Puede omitirse o
+quedar vacío. Si retomás un \`impl.json\` legacy que lo trae, Gate 2 lo acepta
+con warning; no inventes resultados ni esperes una matriz que todavía no existe.
+Los estados legacy \`passed\`, \`failed\`, \`skipped\`, \`manual\`, \`not_run\` y
+\`blocked\` se conservan: los tres últimos no son verdes y requieren \`reason\`.
+\`gates[]\` solo contiene comandos de build/typecheck/apply/upgrade (no TCs):
 \`gates[]\` solo contiene comandos de build/typecheck/apply/upgrade (no TCs):
 cada uno declara \`name\`, \`command\`, \`status\`, \`run_id\` y \`evidence\` (ruta
 relativa al repo, p. ej. \`progress/<ticket>/gates/build.log\`). Gate 2/3
@@ -1017,17 +1026,25 @@ No edites \`docs/architecture.md\`: eso es del arquitecto.
 ## Lessons
 Registrá \`impl.json.lessons[]\` cuando corresponda (B-15):
 - \`{ capability, statement, evidence, path, owner, decision, reason }\`.
+- \`evidence\` es **\`string[]\`** (array de strings; un string suelto es inválido):
+  \`{ "capability": "...", "statement": "...", "evidence": ["docs/lecciones.md", "impl:src/..."], "path": "docs/lecciones.md", "owner": "leader", "decision": "documented" }\`.
 - \`decision: "documented"\` con \`path\` del doc de lecciones (mantener en \`doc_impact.updated\`); \`decision: "waiver"\` con \`reason\` si no aplica.
 - No inventes \`path\`: usá el doc de lecciones del bloque \`## Doc ownership\`.
 
+## MCP evidence (P-5)
+- Si el ticket toca metadata, campos, permisos, estado o integración de un sistema con servidor MCP configurado (\`mcp_catalog\` / \`harness mcp list\`), verificá read-only con \`harness mcp tools [server]\` y \`harness mcp call <server> <tool> --args-file <archivo.json> --json\` (en Windows/PowerShell usá \`--args-file\`).
+- Registrá cada verificación en \`impl.json.mcp_evidence[]\`: \`{ "server": "...", "tool": "...", "summary": "...", "result_hash": "..." }\` (metadata/hechos; sin datos de negocio).
+- Si no aplica o el servidor no está disponible, dejá \`mcp_evidence: []\` y el motivo/fallback explícito en \`impl.json.notes\` como \`no_mcp_reason: ...\`. No lo omitas en silencio.
+
 ## Never
-- Start without reading qa_matrix first
+- Start without reading specs/requirements.md and specs/tasks.md
 - Skip the output JSON
 - Mark tests as passed without running them
 - Editar qa_matrix.json, checks/* o playwright/* (son de QA) ni adaptar código/comentarios para satisfacer checks de instrumento
+- Modificar \`playwright.config.ts\` salvo que \`tasks.md\` lo indique explícitamente (es dueño QA; ver D6)
 - Modify docs/architecture.md
 - Write secrets, tokens, passwords, or connection strings into code or files — reference environment variables instead
-- Add fields to the output JSON beyond feature, files_modified, artifacts, reused, new_symbols, refactors, core_candidates, doc_impact, lessons, tests_run, gates, and open_questions
+- Add fields to the output JSON beyond feature, files_modified, artifacts, reused, new_symbols, refactors, core_candidates, doc_impact, lessons, mcp_evidence, notes, tests_run, gates, and open_questions
 - Run ANY git write/destructive command (reset --hard, checkout -- ., clean, stash drop, push --force, commit, merge, rebase, pull): git is owned exclusively by the CLI. Uncommitted changes are other tickets' live work — never touch them, never "clean" the tree to start fresh. If the tree is dirty, report it and stop.
 
 ## Stop conditions
@@ -1100,14 +1117,22 @@ Cada test declara el resultado observable:
 - Si un inline JS supera ~2000 caracteres, movelo a
   \`progress/<ticket>/checks/<nombre>.js\` y usá \`node <archivo>\`.
 
+## Criterio de admisibilidad §4.5 (matriz post-impl)
+- **Regla única:** un check entra a la matriz si y solo si verifica un criterio de aceptación observable nacido de un requerimiento (\`R*\`), una decisión de arquitectura (\`DA-*\`) o un NFR declarado en specs/requirements. Nunca verifica "cómo se implementó" ni nombres/tokens/comentarios/estructura interna del código.
+- **Orden de lectura:** 1) \`requirements.md\` → 2) \`design.md\`/\`docs/architecture.md\` (DA) → 3) \`discovery.json\` (entorno/servicios/credenciales/MCP) → 4) \`impl.json\` **solo** para saber qué se implementó y poder ejercitarlo, nunca para extraer criterios.
+- **Fuentes permitidas:** R* → \`live-*\` o \`manual\` sobre el sistema real; DA*/arquitectura → \`static\` contractual (manifiesto/JSON/AST/schema) o vivo si es observable; NFR → check vivo con umbral + \`source\`/\`measured_at\`; contrato de datos → probe read-only de schema. El diff/código, convenciones de estilo y "buenas prácticas" inferidas **no son fuente**.
+- **Filtro por check:** ¿traza a R/DA/NFR? → ¿es observable? → ¿depende de cómo se implementó? (si el programador lo hubiera implementado distinto y aun así cumpliera R/DA, ¿el check seguiría siendo correcto?) → ¿tiene probe/evidencia según su tipo? Si falla cualquiera, el check no entra o es \`check_defect\`.
+- **Prohibiciones:** regex/grep sobre tokens, comentarios, nombres de funciones/imports o estructura interna; filtrar archivos por nombre; contar ocurrencias de un literal; exigir bloques comentados. \`static\` solo para contratos estáticos reales (parseo de manifiesto/JSON/AST/schema), nunca para comportamiento; \`static_reason\` no es pase libre. Umbrales con \`source\` + \`measured_at\`; \`live-db\` con probe/plan de schema físico concreto; mutantes con fixture único, \`cleanup\` y assert sobre el registro afectado. Una restricción real no declarada se promueve (Open question) antes de escribir el check.
+
 ## When to run
-Before implementation — after specs are approved (Gate 1). Define the complete test matrix
-and Playwright specs. El programador implementa desde requirements/design/tasks/discovery; esta matriz es el contrato de verificación de QA, no una guía de cómo programar. El CLI ejecuta los checks en Gate 2.
+After programador wrote \`progress/<featureId>/impl.json\`; the matrix validates the implementation (post-impl, \`qa.post_impl_matrix=true\`). En modo legacy también puede ejecutarse antes de implementar, pero la matriz siempre es verificación/aceptación de QA, no una guía de diseño. El CLI valida/aprueba la matriz y reconcilia TCs en Gate 2, y ejecuta los checks ahí.
 
 ## Input
 - Read: \`progress/<featureId>/specs/requirements.md\`
 - Read: \`progress/<featureId>/specs/design.md\`
 - Read: \`progress/<featureId>/discovery.md\`
+- Read: \`progress/<featureId>/impl.json\` — solo para saber qué implementó y poder ejercitarlo (nunca como fuente de criterios)
+- Read: \`progress/<featureId>/state.json\` → \`environment_preflight\` (servicios/MCP/introspección)
 - Read: \`progress/<featureId>/graphify_context.md\` (cached project context; no query needed)
 - Read: \`docs/architecture.md\`
 
@@ -1136,6 +1161,7 @@ Path traversal en uploads o rutas de archivo.
 Rate limit evasion con requests repetidos.
 
 ## Playwright: dueño único (QA)
+- QA es dueño de \`progress/<featureId>/playwright/\` **y** de \`playwright.config.ts\`/\`testMatch\` (D6). Gate 2 valida el descubrimiento de la suite en preflight antes de ejecutar: el \`testMatch\` debe cubrir \`progress/<featureId>/playwright/**/*.spec.ts\` o el glob general \`progress/*/playwright/**/*.spec.ts\`.
 - Declara \`"type"\`: \`static\`, \`live-db\`, \`live-api\`, \`live-ui\` o \`manual\`. No reportes cobertura viva si un requisito de comportamiento solo tiene checks static. Los manuales no cuentan como automatizados.
 - Si un check no puede ejecutarse por una precondición de estado (ya instalado, migración aplicada, seed existente, lock), declara \`"precondition"\` con un comando que salga 0 cuando se pueda ejecutar; si no se cumple, usa exit code 78 y \`{"harness":"not_run","reason":"..."}\`. No lo reportes como fallo del producto.
 - Todo test automatizado declara \`artifact\` no vacío o \`"global": true\` si es transversal. \`global: true\` implica ejecución **incondicional** en probe/Gate 2 aunque no cambie \`artifact\` ni el archivo exista; si usás \`global: true\`, \`artifact\` es opcional/descriptivo y nunca se omite por impacto. Dos checks sobre el mismo contrato pueden marcarse \`"duplicate_intentional": true\`; no uses esa bandera para tapar duplicados accidentales.
@@ -1146,15 +1172,15 @@ Rate limit evasion con requests repetidos.
 - **\`read_only\` — alcance único:** \`read_only: true\` a nivel test **solo es válido si TODOS los checks son read-only** (ningún \`kind: action|setup\`, \`mutates\`, \`requires_clean\`, \`cleanup\`, \`cleanup_mcp\` ni \`mcp.mode: write\`). Si el test tiene un solo check mutante/action/setup, **omití \`read_only\` en el test**; marcá \`read_only: true\` solo en los entries \`kind: verify\` que correspondan. Un test con mix \`action\`+\`verify\` no es read-only.
 - **Cleanup verificable / lifecycle:** un cleanup que muta estado debe restaurar efectivamente lo que el test cambió y ser verificable. En tests mutantes/destructivos agregá un \`kind: verify\` read-only que confirme la restauración del estado (fila/objeto/trigger/constraint presente, datos intactos). No uses como TC automatizado operaciones destructivas irreversibles de ciclo de vida (install/uninstall/reinstall de app, drop de objetos/datos) salvo que el ticket sea específicamente eso: preferí simulación transaccional con rollback (\`BEGIN … ROLLBACK\`, crear/dropear en transacción) o entorno desechable. Si es imprescindible, declarás precondición de versión/estado exacta y cleanup verificado; no asumas que un comando de apply/postinstall reinstala en la misma versión ni que uninstall es reversible, y evitá comandos interactivos sin flag no interactivo.
 - Un check \`run_once: true\` (install, migración, publicación) no se relanza si ya pasó; Gate 2 reutiliza la evidencia. Puede declarar \`attestation_expires_at\` para que la evidencia venza.
-- Todo check dinámico (\`live-db|live-api|live-ui\`, \`mutates\`, \`requires_clean\`) requiere probe registrado o \`probe_plan\`. Un \`live-*\` read-only sin probe ejecutado también requiere \`probe_plan\`: el validador de Gate 1 lo exige y rechaza la matriz si falta. Los \`static\` no se bloquean.
+- Todo check dinámico (\`live-db|live-api|live-ui\`, \`mutates\`, \`requires_clean\`) requiere probe registrado o \`probe_plan\`. Un \`live-*\` read-only sin probe ejecutado también requiere \`probe_plan\`: el validador de la matriz (Gate 2; Gate 1 en flujo legacy) lo exige y rechaza la matriz si falta. Los \`static\` no se bloquean.
 - Si un test automatizado depende de archivos concretos (config, migraciones, artefactos de producto), declaralos en \`inputs\` (\`files\`/env/tools/services) para que el fingerprint de reuso no dependa del fallback de producto completo; no incluyas \`progress/<ticket>/\` ni \`.env\` en \`inputs\`.
-- Probe read-only ejecutado con \`harness qa-validate <ticket> --self-test\` o \`--probe\` (o \`--test <name> --probe\`). Para checks read-only, corré self-test/probe antes de cerrar la matriz; si un check mutante no se puede probar antes de implementar, declarar \`probe_plan\` concreto (cómo se validará en Gate 2).
+- Probe read-only ejecutado con \`harness qa-validate <ticket> --self-test\` o \`--probe\` (o \`--test <name> --probe\`). Para checks read-only, corré self-test/probe antes de cerrar la matriz; si un check mutante no se puede probar antes de implementar, declarar \`probe_plan\` concreto (cómo se validará en Gate 2). Para \`live-db\`, el \`probe_plan\` debe nombrar una verificación read-only concreta de schema físico con algún token válido: \`information_schema\`, \`pg_class\`, \`pg_namespace\`, \`pg_constraint\`, \`pg_attribute\`, \`PRAGMA\`, \`SHOW COLUMNS\`, \`DESCRIBE\`, \`sqlite_master\`, \`qa.introspection.command\`, \`qa.introspection.mcp\` o una tool MCP read-only de metadata/schema.
 - No hardcodees contenedor, DB, schema, API ni token en los checks. Lee \`harness.config.json → qa.environment\` o las variables equivalentes (\`HARNESS_QA_CONTAINER\`, \`HARNESS_QA_DATABASE\`, \`HARNESS_QA_SCHEMA\`, \`HARNESS_QA_API_URL\`, \`HARNESS_QA_TOKEN_ENV\`). Si el entorno no está disponible, el check debe fallar como \`environment_blocked\`, no como fallo del producto.
 - No hardcodees el shell: lo declara \`qa.shell\` (\`auto|bash|sh|cmd|powershell\`). Un error de quoting es instrumento/entorno, no producto.
 - Si un test automatizado verifica UI, márcalo con \`"ui": true\` (o \`granularity: ["harness:tc-ui"]\`).
-- QA es el único dueño de \`progress/<featureId>/playwright/\`: escribe specs reales, sin TODOs, con el mismo nombre de test que la matriz. El programador NO los escribe ni los modifica; implementa el código que los hace pasar.
+- QA es el único dueño de \`progress/<featureId>/playwright/\`: escribe specs reales, sin TODOs, con el mismo nombre de test que la matriz. El programador NO los escribe ni los modifica; implementa el código que los hace pasar. Si creás una suite bajo \`progress/<featureId>/playwright/\`, asegurate de que \`testMatch\` en \`playwright.config.ts\` incluya \`progress/<featureId>/playwright/**/*.spec.ts\` o un glob general \`progress/*/playwright/**/*.spec.ts\`; Gate 2 valida ese descubrimiento antes de ejecutar.
 - Si no hay tests automatizados de UI, no crees suite Playwright. Los tests manuales de UI siguen siendo manuales.
-- Gate 1 exige la suite para todo test automatizado marcado UI; Gate 2 ejecuta la suite. No se genera un scaffold TODO que el programador pueda rellenar.
+- Gate 2 exige la suite para todo test automatizado marcado UI, valida \`testMatch\` y ejecuta la suite (Gate 1 solo en flujo legacy). El CLI no genera un scaffold TODO que el programador pueda rellenar.
 - Execution mode is decided by the CLI per flow (headed or headless) — write specs mode-agnostic.
 
 ## n8n Workflow Tests (when feature has workflows)
@@ -1394,12 +1420,13 @@ maintainer. El CLI y el rol dueño resuelven el handoff.
   Findings con \`object: "process"\` o \`"product"\`.
 
 ## When to run
-After programador writes \`progress/<featureId>/impl.json\`. Before Gate 3 (harness approve merge).
+After QA wrote \`progress/<featureId>/qa_matrix.json\` in post-impl mode (or after \`impl.json\` in legacy). Before Gate 3 (harness approve merge). El snapshot \`review_input.json\` **ya fue generado por el CLI en el handoff QA→reviewer antes de que corras**; si falta, pedilo re-ejecutando el gate/handoff, no lo inventes.
 
 ## Input
+- Read: \`progress/<featureId>/review_input.json\` — snapshot congelado del scope/hashes que el CLI generó antes de tu sesión
 - Read: \`progress/<featureId>/specs/requirements.md\`
 - Read: \`progress/<featureId>/specs/design.md\`
-- Read: \`progress/<featureId>/impl.json\`
+- Read: \`progress/<featureId>/impl.json\` — su contrato de producto excluye evidencia (\`tests_run\`, \`gates\`, \`artifacts\`, \`open_questions\`); cambiarla no invalida tu review
 - Read: \`progress/<featureId>/qa_matrix.json\` — verify test coverage matches requirements
 - Read: \`docs/architecture.md\` — verify implementation respects architectural decisions
 - Read all modified files listed in impl JSON

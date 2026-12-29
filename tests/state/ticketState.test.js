@@ -8,6 +8,7 @@ import {
   updateTicketState,
   setGate,
   recordGateApproval,
+  recordGateFailure,
   recordCheckResult,
   markTicketDone,
   ticketPhase,
@@ -85,6 +86,24 @@ describe('ticketState', () => {
       const done = await readTicketState('P-1', dir)
       expect(ticketPhase(done)).toBe('done')
       expect(pendingSteps(done)).toEqual([])
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  test('CLI-6: aprobar un gate limpia failed_at y errors del intento previo', async () => {
+    const dir = makeDir()
+    try {
+      await ensureTicketState('P-1', { cwd: dir })
+      await recordGateFailure('P-1', 'tests', { errors: ['boom'] }, dir)
+      let state = await readTicketState('P-1', dir)
+      expect(state.gates.tests.status).toBe('failed')
+      expect(state.gates.tests.failed_at).toBeTruthy()
+      expect(state.gates.tests.errors).toEqual(['boom'])
+
+      await recordGateApproval('P-1', 'tests', { inputHash: 'h1' }, dir)
+      state = await readTicketState('P-1', dir)
+      expect(state.gates.tests.status).toBe('approved')
+      expect(state.gates.tests.failed_at).toBeUndefined()
+      expect(state.gates.tests.errors).toBeUndefined()
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 

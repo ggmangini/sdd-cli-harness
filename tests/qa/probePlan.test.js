@@ -18,6 +18,20 @@ describe('probe_plan verificable', () => {
     )).toEqual([])
   })
 
+  test('CLI-4: acepta tokens concretos equivalentes de introspección read-only', () => {
+    const plans = [
+      'Consultar pg_constraint y pg_attribute por information_schema antes de Gate 2',
+      'Ejecutar PRAGMA table_info(tabla) read-only para verificar columnas',
+      'SHOW COLUMNS FROM tabla y DESCRIBE tabla antes de Gate 2',
+      'Leer sqlite_master para confirmar el schema real',
+      'Usar qa.introspection.command read-only del proyecto para listar columnas',
+      'Consultar tool MCP read-only de metadata/schema antes de Gate 2',
+    ]
+    for (const probe_plan of plans) {
+      expect(probePlanIssues({ probe_plan }, { type: 'live-db' })).toEqual([])
+    }
+  })
+
   test('live-api acepta plan concreto sin exigir schema DB', () => {
     expect(probePlanIssues(
       { probe_plan: 'Llamar GET /health en read-only y verificar status 200 antes de implementar' },

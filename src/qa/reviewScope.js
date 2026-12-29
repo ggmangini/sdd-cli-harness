@@ -46,12 +46,18 @@ async function pathHash(cwd, rel) {
   }
 }
 
-function implContract(impl) {
+// Contrato de producto de impl.json. La evidencia de ejecución no es
+// producto: cambiar tests_run/gates no debe invalidar un review del código.
+// artifacts/open_questions tampoco son contrato. Compartido con snapshot.js
+// para que ambos hashes usen exactamente el mismo criterio.
+export function implProductContract(impl) {
   if (!impl || typeof impl !== 'object' || Array.isArray(impl)) return null
-  // La evidencia de ejecución no es producto: cambiar tests_run/gates no debe
-  // invalidar un review del código. artifacts/open_questions tampoco son contrato.
   const { artifacts, tests_run, gates, open_questions, ...contract } = impl
   return contract
+}
+
+function implContract(impl) {
+  return implProductContract(impl)
 }
 
 export async function reviewScopeEntries(featureId, cwd = process.cwd(), { impl = undefined } = {}) {

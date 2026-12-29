@@ -108,6 +108,23 @@ describe('matrix checks - varios asserts dentro de un test', () => {
     expect(silent.failedTests[0].error).toContain('sin salida')
   })
 
+  test('CLI-9: error de instrumento SQLSTATE se clasifica check_defect y fast-fail salta repetidos', async () => {
+    const cmd = `node -e "console.error('ERROR: 42846 cannot cast json to jsonb'); process.exit(1)"`
+    const matrix = {
+      automated_tests: Array.from({ length: 6 }, (_, i) => ({
+        name: `AT-SQL-${i}`,
+        type: 'live-db',
+        checks: [cmd],
+      })),
+    }
+    const result = await runMatrixChecks(matrix)
+    expect(result.checkDefects).toBe(1)
+    expect(result.failed).toBe(1)
+    expect(result.results.filter(r => r.status === 'check_defect')).toHaveLength(1)
+    expect(result.results.filter(r => r.status === 'not_run').length).toBeGreaterThan(0)
+    expect(result.failureKind).toBe('check_defect')
+  })
+
   test('auth_failed no se degrada a environment_blocked genérico', async () => {
     const result = await runMatrixChecks({
       automated_tests: [{

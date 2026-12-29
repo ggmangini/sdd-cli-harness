@@ -1,4 +1,4 @@
-import { printQaCheckpointSummary } from '../../src/commands/approve.js'
+import { printQaCheckpointSummary, needsManualDoneConfirmation } from '../../src/commands/approve.js'
 
 function capture(fn) {
   const lines = []
@@ -34,6 +34,12 @@ describe('resumen de checkpoint de matriz', () => {
     expect(text).toContain('progress/PROJ-1/qa_matrix.md')
     expect(text).not.toContain('npm test')
     expect(text).not.toContain('curl -sf')
+  })
+
+  test('CLI-7: sólo pide confirmación manual si la matriz tiene manual_tests', () => {
+    expect(needsManualDoneConfirmation({ automated_tests: [{}], manual_tests: [] })).toBe(false)
+    expect(needsManualDoneConfirmation({ automated_tests: [{}], manual_tests: [{ name: 'MT-1' }] })).toBe(true)
+    expect(needsManualDoneConfirmation(null)).toBe(true)
   })
 
   test('muestra costo estimado con historial sin lanzar', () => {

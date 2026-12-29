@@ -83,4 +83,22 @@ describe('lessons gate (B-15)', () => {
     })
     expect(review.lessons).toEqual([])
   })
+
+  test('P-3/P-5: evidence debe ser array y impl acepta mcp_evidence + notes', () => {
+    const bad = ImplOutputSchema.safeParse({
+      feature: 'P-1', files_modified: ['src/a.js'], tests_run: [],
+      lessons: [{ statement: 'x', evidence: 'docs/lecciones.md' }],
+    })
+    expect(bad.success).toBe(false)
+    expect(bad.error.issues[0].message).toContain('Expected array, received string (lessons[].evidence)')
+
+    const ok = ImplOutputSchema.parse({
+      feature: 'P-1', files_modified: ['src/a.js'], tests_run: [],
+      mcp_evidence: [{ server: 'crm', tool: 'list_objects', summary: 'metadata leída', result_hash: 'abc' }],
+      notes: 'no_mcp_reason: sin servidor en este entorno',
+    })
+    expect(ok.mcp_evidence).toHaveLength(1)
+    expect(ok.mcp_evidence[0].result_hash).toBe('abc')
+    expect(ok.notes).toContain('no_mcp_reason')
+  })
 })

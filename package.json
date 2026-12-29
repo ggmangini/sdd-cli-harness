@@ -1,6 +1,6 @@
 {
   "name": "harness-sdd-cli",
-  "version": "1.55.2",
+  "version": "1.56.0",
   "description": "Deterministic orchestrator for Spec Driven Development with Jira and GitHub integration",
   "type": "module",
   "bin": {

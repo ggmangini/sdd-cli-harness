@@ -19,7 +19,7 @@ import { blockingFindings, riskFindings, limitations } from '../qa/reviewFinding
 import { coverageSummary, inferCheckType } from '../qa/coverage.js'
 import { probePlanIssues } from '../qa/probePlan.js'
 import { syncQaMatrixMarkdown } from '../qa/matrixMarkdown.js'
-import { checkPlaywrightSuite } from '../qa/playwrightSuite.js'
+import { checkPlaywrightSuite, validatePlaywrightTestMatch } from '../qa/playwrightSuite.js'
 import { reviewScopeHash, reviewScopeEntries } from '../qa/reviewScope.js'
 import { implReviewHash, writeReviewSnapshot, readReviewSnapshot } from '../review/snapshot.js'
 import { latestExecutions, executionReusable, appendExecution, isReuseEligible, newGateRunId } from '../qa/executionLedger.js'
@@ -146,6 +146,12 @@ function matrixCounts(qaJson) {
     types,
     granularity,
   }
+}
+
+// CLI-7: con 0 tests manuales no hay checkpoint humano que pedir.
+export function needsManualDoneConfirmation(qaJson) {
+  if (!qaJson) return true
+  return matrixCounts(qaJson).manual > 0
 }
 
 function formatDistribution(values = {}) {
@@ -476,7 +482,13 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
     }
   }
 
-  // ── QA agent define la matriz ANTES de implementar ──────────────────────
+  // D1/D7: con qa.post_impl_matrix=true Gate 1 valida solo docs/entorno; la
+  // matriz, su aprobación y los TCs pasan a Gate 2 (QA post-impl). Default
+  // false mantiene el flujo legacy intacto.
+  const postImplMatrix = harness?.qa?.post_impl_matrix === true
+  let currentHash = null
+  if (!postImplMatrix) {
+  // ── QA agent define la matriz ANTES de implementar (flujo legacy) ───────
   const qaMatrixJson = join(cwd, 'progress', featureId, 'qa_matrix.json')
 
   if (!await pathExists(qaMatrixJson)) {
@@ -694,7 +706,7 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
   if (approvalState.healed) {
     console.log(chalk.cyan('  ↻ Aprobación de la matriz reconstruida desde state.json (el hash coincide)'))
   }
-  const currentHash = approvalState.currentHash ?? (qaMatrixForDocs ? matrixHash(qaMatrixForDocs) : null)
+  currentHash = approvalState.currentHash ?? (qaMatrixForDocs ? matrixHash(qaMatrixForDocs) : null)
   const criteriaChanged = Boolean(qaMatrixForDocs) &&
     (approvalState.status === 'changed' || approvalState.status === 'missing')
   const executionChanged = Boolean(qaMatrixForDocs) && approvalState.status === 'execution_changed'
@@ -861,6 +873,7 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
       playwright_hash: playwrightHash,
     })
   }
+  } // fin del bloque de matriz legacy en Gate 1
 
   // Transicionar estado: Gate 1 aprueba specs → inicia implementación (in_progress)
   const currentFeatureD = await getByJiraId(featureId, cwd)
@@ -873,17 +886,28 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
     await transition(featureId, 'in_progress', cwd)
   }
   await setTicketStatus(featureId, 'in_progress', cwd).catch(() => {})
-  await jiraTransition(featureId, 'in_progress', 'Specs and QA matrix approved — starting implementation', cwd)
+  await jiraTransition(
+    featureId,
+    'in_progress',
+    postImplMatrix
+      ? 'Specs approved — starting implementation'
+      : 'Specs and QA matrix approved — starting implementation',
+    cwd
+  )
   await appendHistory(
     `[harness approve docs] Gate 1 aprobado | ${featureId} | ` +
-    `prev: ${prevStatusD} → in_progress | QA matrix aprobada | ` +
+    `prev: ${prevStatusD} → in_progress | ` +
+    `${postImplMatrix ? 'sin matriz en Gate 1 (post_impl_matrix)' : 'QA matrix aprobada'} | ` +
     `${new Date().toISOString()} | ${process.env.USER ?? process.env.USERNAME ?? 'unknown'}`,
     cwd
   )
   await updateCheckpoints('docs', cwd)
+  if (postImplMatrix) {
+    await updateTicketState(featureId, { flow_mode: 'post_impl_matrix' }, cwd).catch(() => {})
+  }
   await recordGateApproval(featureId, 'docs', {
-    inputHash: currentHash,
-    extra: { matrix_hash: currentHash, status: 'approved' },
+    inputHash: postImplMatrix ? null : currentHash,
+    extra: { matrix_hash: postImplMatrix ? null : currentHash, status: 'approved' },
   }, cwd).catch(() => {})
   await resolveDefectsBefore(featureId, new Date().toISOString(), {
     cwd, gate: 'docs', kinds: ['artifact_invalid'],
@@ -912,13 +936,20 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
       return
     }
   }
-  const matrixForProgHandoff = await readOutput('qa', featureId, cwd).catch(() => null)
+  const matrixForProgHandoff = postImplMatrix ? null : await readOutput('qa', featureId, cwd).catch(() => null)
   const automatedNamesForHandoff = (matrixForProgHandoff?.automated_tests ?? [])
     .map(test => String(test?.name ?? '').trim())
     .filter(Boolean)
   const testsRunHandoffRule = automatedNamesForHandoff.length > 0
     ? `- En \`tests_run\` declar\u00e1 una entrada 1:1 (nombre exacto) para: ${automatedNamesForHandoff.map(n => `\`${n}\``).join(', ')}\n`
     : ''
+  const matrixInputLines = postImplMatrix
+    ? `- La QA matrix/suite se define **después** de tu implementación (post-impl); no la esperes ni la uses como guía de diseño.\n`
+    : `- Read: \`progress/${featureId}/qa_matrix.md\` (verificación de aceptación; no dicta implementación)\n` +
+      `- Read: \`progress/${featureId}/qa_matrix.json\` — incluye \`jira_test_case_id\`; úsalo en \`impl.json\`\n`
+  const implOutputLine = postImplMatrix
+    ? `- Write to: \`progress/${featureId}/impl.json\` (files_modified, gates[], lessons, mcp_evidence, core_candidates; \`tests_run\` opcional/legacy: Gate 2 lo deriva de la evidencia de QA)\n`
+    : `- Write to: \`progress/${featureId}/impl.json\` (solo tests que corren de verdad)\n` + testsRunHandoffRule
   const { buildMcpCatalogHandoffNote } = await import('../state/mcpHandoff.js')
   const programadorMcpNote = await buildMcpCatalogHandoffNote(featureId, cwd).catch(() => '')
   await writeCurrent(
@@ -928,8 +959,7 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
     `Implementa el comportamiento de requirements/design/tasks/discovery. La QA matrix es verificación de aceptación (resultado observable), no una guía de implementación ni una especificación de cómo programar.\n\n` +
     `## Input\n` +
     `- Check: \`progress/${featureId}/roast.md\` — si existe, léelo PRIMERO como contexto prioritario\n` +
-    `- Read: \`progress/${featureId}/qa_matrix.md\` (verificación de aceptación; no dicta implementación)\n` +
-    `- Read: \`progress/${featureId}/qa_matrix.json\` — incluye \`jira_test_case_id\`; úsalo en \`impl.json\`\n` +
+    matrixInputLines +
     `- Read: \`progress/${featureId}/specs/requirements.md\`\n` +
     `- Read: \`progress/${featureId}/specs/design.md\`\n` +
     `- Read: \`progress/${featureId}/specs/tasks.md\`\n` +
@@ -938,12 +968,13 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
     `- Read: \`docs/architecture.md\`\n\n` +
     `## Output\n` +
     `- Código implementado desde requirements/design/tasks/discovery\n` +
-    `- La suite Playwright y los checks/matriz son propiedad de QA: no los edites ni adaptes código/comentarios para satisfacer regex/tokens de un check; reportá \`check_defect\`/\`instrument_suspect\` al owner QA\n` +
-    `- Write to: \`progress/${featureId}/impl.json\` (solo tests que corren de verdad)\n` +
-    testsRunHandoffRule +
+    `- La suite Playwright, \`playwright.config.ts\`/\`testMatch\` y los checks/matriz son propiedad de QA: no los edites ni adaptes código/comentarios para satisfacer regex/tokens de un check; reportá \`check_defect\`/\`instrument_suspect\` al owner QA\n` +
+    implOutputLine +
     `- Declar\u00e1 en \`gates[]\` un gate de build/typecheck del proyecto con \`run_id\`, estado terminal y \`evidence\`\n` +
-    `- En \`files_modified\`: declara el código/config/migraciones Y todos los archivos bajo \`progress/${featureId}/\` que creaste o modificaste (specs, discovery, qa_matrix, playwright, context, arch_diff...). Lo no declarado no se revisa ni se commitea.\n` +
-    `- Los checks (\`check\` o \`checks\`) de la matriz los ejecuta el CLI en Gate 2 (el exit code decide): deben pasar en verde real, no basta declararlos.\n\n` +
+    `- En \`files_modified\`: declara el código/config/migraciones Y todos los archivos bajo \`progress/${featureId}/\` que creaste o modificaste (specs, discovery, context, arch_diff...). Lo no declarado no se revisa ni se commitea.\n` +
+    (postImplMatrix
+      ? `- Los checks (\`check\` o \`checks\`) de la matriz los define QA después y los ejecuta el CLI en Gate 2; no busques ni adivines la matriz.\n\n`
+      : `- Los checks (\`check\` o \`checks\`) de la matriz los ejecuta el CLI en Gate 2 (el exit code decide): deben pasar en verde real, no basta declararlos.\n\n`) +
     `Follow the programador role instructions in .harness/agents/prompts/programador.md\n`,
     cwd
   )
@@ -1107,7 +1138,7 @@ async function stampReviewScopeHash(featureId, cwd) {
   }, cwd).catch(() => {})
 }
 
-async function writeReviewHandoff(featureId, cwd) {
+export async function writeReviewHandoff(featureId, cwd) {
   // Si la review ya es vigente, no se re-emite el handoff.
   if (await reviewIsCurrent(featureId, cwd).catch(() => false)) return false
   // El CLI congela lo que el reviewer va a revisar. El reviewer no escribe
@@ -1142,6 +1173,48 @@ async function writeReviewHandoff(featureId, cwd) {
   await appendGraphifyContextToCurrent(featureId, cwd).catch(() => false)
 }
 
+// 6.6: handoff post-impl al QA cuando la matriz todavía no existe y el proyecto
+// usa `qa.post_impl_matrix=true`. QA valida la implementación real.
+export async function writeQaPostImplHandoff(featureId, cwd) {
+  const stateForQa = await readTicketState(featureId, cwd).catch(() => null)
+  const introspectionEvidence = (stateForQa?.environment_preflight?.results ?? [])
+    .some(item => item?.kind === 'introspection')
+  const catalogEvidence = (stateForQa?.environment_preflight?.mcp_catalog ?? []).length > 0
+  const { buildMcpCatalogHandoffNote } = await import('../state/mcpHandoff.js')
+  const mcpNote = await buildMcpCatalogHandoffNote(featureId, cwd).catch(() => '')
+  await writeCurrent(
+    SESSION_BEHAVIOR +
+    `# Current Task: QA Matrix (post-implementation)\n\n` +
+    `**Ticket:** ${featureId}\n\n` +
+    `La implementación ya existe (\`progress/${featureId}/impl.json\`). Escribí la matriz final de QA y la suite para **validar la implementación**, no para guiar su diseño.\n\n` +
+    `## Criterio de admisibilidad §4.5\n` +
+    `- Leé en orden: requirements → design/architecture (DA) → discovery (entorno/servicios/MCP) → \`impl.json\` solo para saber qué ejercitar; nunca extraigas criterios del código.\n` +
+    `- Todo \`automated_tests[].covers\` traza a un \`R{n}\` existente; sin test sin covers ni covers sin requerimiento.\n` +
+    `- Prohibido regex/grep sobre tokens, comentarios, nombres internos o estructura interna del código; \`static\` solo para contratos reales (manifiesto/JSON/AST/schema), nunca comportamiento.\n` +
+    `- \`expected\`/\`result\` observable; umbrales con \`source\` + \`measured_at\`; \`live-db\` con probe/plan de schema concreto; mutantes con fixture único + cleanup + assert por registro.\n` +
+    `- Filtro: si el programador lo hubiera implementado distinto y cumpliera R/DA, ¿el check sigue siendo válido? Si no, descartalo.\n` +
+    `- QA es dueño de la suite y de \`playwright.config.ts\`/\`testMatch\`: cubrí \`progress/${featureId}/playwright/**/*.spec.ts\` o el glob general \`progress/*/playwright/**/*.spec.ts\`.\n\n` +
+    `## Input\n` +
+    `- Read: \`progress/${featureId}/specs/requirements.md\`\n` +
+    `- Read: \`progress/${featureId}/specs/design.md\`\n` +
+    `- Read: \`progress/${featureId}/specs/tasks.md\`\n` +
+    `- Read: \`progress/${featureId}/discovery.md\` + \`discovery.json\`\n` +
+    `- Read: \`progress/${featureId}/impl.json\` (solo para ejercitar la implementación)\n` +
+    (introspectionEvidence ? `- Read: \`progress/${featureId}/state.json\` → \`environment_preflight\` (introspección read-only)\n` : '') +
+    (catalogEvidence ? `- Read: \`progress/${featureId}/state.json\` → \`environment_preflight.mcp_catalog\` (metadata MCP)\n` : '') +
+    mcpNote +
+    `- Read: \`docs/architecture.md\`\n\n` +
+    `## Output\n` +
+    `- Write to: \`progress/${featureId}/qa_matrix.json\` (fuente de verdad; el CLI genera el .md)\n` +
+    `- Suite/checks bajo \`progress/${featureId}/\` y \`testMatch\` actualizado si hay UI.\n` +
+    `- Antes de cerrar: \`harness qa-validate ${featureId} --check\` y \`--self-test\`/\`--probe\` sobre checks read-only aplicables.\n` +
+    `- El snapshot \`review_input.json\` lo genera el CLI en el handoff QA→reviewer; no lo escribas a mano.\n\n` +
+    `Follow the QA agent role instructions in .harness/agents/prompts/qa.md\n`,
+    cwd
+  )
+  await appendGraphifyContextToCurrent(featureId, cwd).catch(() => false)
+}
+
 async function approveTests(featureId, cwd, options = {}, harness = null) {
   const { readDurationHistory } = await import('../qa/budget.js')
   const durationHistory = await readDurationHistory(cwd).catch(() => ({}))
@@ -1154,16 +1227,68 @@ async function approveTests(featureId, cwd, options = {}, harness = null) {
   if (options.manualDone === true) {
     console.log(chalk.yellow('\n  --manual-done solo aplica a `approve merge`; se ignora en tests.\n'))
   }
+  const postImplMatrix = harness?.qa?.post_impl_matrix === true
+  const qaMatrixPathForGate2 = join(cwd, 'progress', featureId, 'qa_matrix.json')
+  if (postImplMatrix && !await pathExists(qaMatrixPathForGate2)) {
+    const implPath = join(cwd, 'progress', featureId, 'impl.json')
+    if (!await pathExists(implPath)) {
+      console.log(chalk.cyan('\n→ Implementación requerida antes de QA: falta progress/' + featureId + '/impl.json'))
+      printPendingCheckpoint({
+        ticketId: featureId,
+        reason: 'implementation_required',
+        decision: 'approveTests',
+        artifact: `progress/${featureId}/impl.json`,
+      })
+      process.exitCode = 2
+      return
+    }
+    await writeQaPostImplHandoff(featureId, cwd)
+    console.log(chalk.cyan('\n→ QA post-impl pendiente: la matriz se define sobre la implementación'))
+    console.log(chalk.cyan('  Instrucciones en progress/current.md; ejecuta el agente QA y re-corre: harness approve tests ' + featureId + '\n'))
+    printPendingCheckpoint({
+      ticketId: featureId,
+      reason: 'qa_matrix_required',
+      decision: 'approveMatrix',
+      artifact: `progress/${featureId}/qa_matrix.json`,
+    })
+    process.exitCode = 2
+    return
+  }
 
   // La matriz pudo cambiar durante impl/QA. Detectarlo, re-aprobar y
   // reconciliar TCs ANTES de validar impl.json y ejecutar checks.
   const qaMatrixForGate2 = await readOutput('qa', featureId, cwd).catch(() => null)
   let currentPlaywrightHash = null
   if (qaMatrixForGate2) {
+    // §4.5/D4: en modo post-impl la matriz se valida antes de aprobar/reconciliar
+    // TCs, para no crear TCs sobre una matriz inválida.
+    if (postImplMatrix) {
+      const requirementsForMatrix = await readFile(
+        join(cwd, 'progress', featureId, 'specs', 'requirements.md'),
+        'utf8'
+      ).catch(() => '')
+      const matrixErrors = validateQaMatrix(qaMatrixForGate2, {
+        requirements: requirementsForMatrix,
+        contractMode: harness?.qa?.acceptance_contract ?? 'legacy',
+        execution: harness?.qa?.execution ?? null,
+        postImplMatrix: true,
+      })
+      if (matrixErrors.length > 0) {
+        displayGateFailure('tests', matrixErrors)
+        process.exit(1)
+      }
+    }
     const gate2Suite = await checkPlaywrightSuite(featureId, qaMatrixForGate2, cwd)
     if (gate2Suite.errors.length > 0) {
       displayGateFailure('tests', gate2Suite.errors)
       process.exit(1)
+    }
+    if (gate2Suite.required) {
+      const testMatch = await validatePlaywrightTestMatch(featureId, cwd)
+      if (!testMatch.ok) {
+        displayGateFailure('tests', [testMatch.hint])
+        process.exit(1)
+      }
     }
     currentPlaywrightHash = gate2Suite.hash
     const totalTests = (qaMatrixForGate2.automated_tests?.length ?? 0) +
@@ -1328,6 +1453,7 @@ async function approveTests(featureId, cwd, options = {}, harness = null) {
   const result = await checkTestsGate(featureId, cwd, {
       contractMode: harness?.qa?.acceptance_contract ?? 'legacy',
       execution: harness?.qa?.execution ?? null,
+      postImplMatrix,
     })
   if (!result.passed) {
     // Matriz vacía (ticket no-código): solo continúa con exención humana
@@ -1407,6 +1533,9 @@ async function approveTests(featureId, cwd, options = {}, harness = null) {
       displayGateFailure('tests', result.errors)
       process.exit(1)
     }
+  }
+  for (const warning of result.warnings ?? []) {
+    console.log(chalk.yellow(`  ⚠ ${warning}`))
   }
 
   // HC-14: el review va ANTES de Gate 2. Si falta o es más viejo que el
@@ -2220,6 +2349,11 @@ async function approveTests(featureId, cwd, options = {}, harness = null) {
   }
 
   await stampReviewScopeHash(featureId, cwd)
+  // CLI-6: el review queda aprobado en el momento real (Gate 2), no recién en
+  // el checkpoint de merge. recordGateApproval limpia failed_at/errors previos.
+  await recordGateApproval(featureId, 'review', {}, cwd).catch((err) => {
+    console.log(chalk.yellow(`  ? No se pudo registrar gates.review: ${err?.message ?? err}`))
+  })
 
   // Review vigente: marcar review_done para que el state-machine no bloquee
   // el merge. No se re-ejecuta Gate 2 por un finding ya corregido.
@@ -2489,7 +2623,12 @@ async function approveMerge(featureId, harness, cwd, options = {}, closureCtx = 
       `Implementación no completada (impl_done=false). Ejecuta harness approve docs → approve tests primero.`)
     await ensureFlag('review_done', 'reviewer',
       `Review no completada (review_done=false). Ejecuta harness approve tests primero.`)
-    await setGate(featureId, 'review', { status: 'approved', approved_at: new Date().toISOString() }, cwd).catch(() => {})
+    // Backcompat: tickets legacy sin gates.review lo registran acá; en flujo
+    // normal Gate 2 ya lo marcó y no se re-estampa.
+    const stateForReviewGate = await readTicketState(featureId, cwd).catch(() => null)
+    if (stateForReviewGate?.gates?.review?.status !== 'approved') {
+      await recordGateApproval(featureId, 'review', {}, cwd).catch(() => {})
+    }
 
     // R22.4 — detectar nuevas integraciones en approve merge
     const discoverySummaryM = await readDiscoverySummary(featureId, cwd).catch(() => null)
@@ -2643,7 +2782,19 @@ async function approveMerge(featureId, harness, cwd, options = {}, closureCtx = 
   console.log(`  Artefacto: progress/${featureId}/qa_matrix.md`)
   console.log('  Ejecuta los manuales en Jira y márcalos Pass antes de continuar.\n')
 
+  const requireManualConfirmation = needsManualDoneConfirmation(qaMatrixForManual)
   let manualDone = resumeClosure || priorMergeState?.manual_done === true
+  if (!requireManualConfirmation) {
+    console.log(chalk.gray('  Sin tests manuales en la matriz: no requiere confirmación --manual-done.'))
+    if (!priorMergeState?.manual_done) {
+      await writeMergeState(featureId, {
+        manual_done: true,
+        manual_done_mode: 'auto_no_manual',
+        manual_done_at: new Date().toISOString(),
+      }, cwd).catch(() => {})
+    }
+    manualDone = true
+  }
   if (!manualDone) {
     manualDone = await askConfirm('manualDone', {
       message: 'Have you completed and passed all manual test cases in Jira?',
@@ -3553,7 +3704,12 @@ async function approveMerge(featureId, harness, cwd, options = {}, closureCtx = 
         const text = await readFile(join(cwd, artifact), 'utf8').catch(() => '')
         const match = text.match(/^category:\s*(component|lesson|guideline|decision)\s*$/mi)
         const category = match?.[1]?.trim() || (candidate.classification === 'business_content' ? 'lesson' : 'guideline')
-        await promoteToCore(artifact, category, cwd, { approve: true, nonInteractive: true })
+        // P-8: un guideline no genérico se promueve con scope proyecto; el
+        // humano puede fijar el alcance con --applies-to (o el candidato ya lo trae).
+        const appliesTo = String(options.appliesTo ?? '').trim() ||
+          String(candidate.applies_to ?? '').trim() ||
+          (category === 'guideline' ? 'project' : undefined)
+        await promoteToCore(artifact, category, cwd, { approve: true, nonInteractive: true, appliesTo })
         promoted.push(candidate.id || candidate.capability)
       }
       if (promoted.length > 0) {

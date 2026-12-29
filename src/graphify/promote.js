@@ -19,6 +19,13 @@ function splitSource(source) {
   return { file: text.slice(0, index), anchor: text.slice(index + 1) || null }
 }
 
+// P-8: el alcance de un guideline nunca se asume genérico sin declararlo.
+export function resolveAppliesTo(category, appliesTo) {
+  const explicit = String(appliesTo ?? '').trim()
+  if (explicit) return explicit
+  return category === 'guideline' ? 'project' : null
+}
+
 export function resolvePromoteAction({
   approve = false,
   interactive = hasInteractiveTTY(),
@@ -119,7 +126,9 @@ export async function promoteToCore(filePath, category, cwd = process.cwd(), opt
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
     throw new Error(`Nombre de artefacto inválido: "${name}". Usa letras, números, punto, guion o guion bajo.`)
   }
-  const appliesTo = String(options.appliesTo ?? '').trim() || null
+  // P-8: un guideline sin --applies-to no se asume genérico/corporate: queda
+  // marcado con scope proyecto para no contaminar el core reusable.
+  const appliesTo = resolveAppliesTo(category, options.appliesTo)
   const sourceVersion = String(options.sourceVersion ?? '').trim() || null
   const related = String(options.related ?? '')
     .split(',').map(s => s.trim()).filter(Boolean)

@@ -17,6 +17,7 @@ import { reuseNewToNewCode } from '../../src/migrations/reuse-new-to-new-code.js
 import { docContractsSync } from '../../src/migrations/doc-contracts-sync.js'
 import { tcResultContract } from '../../src/migrations/tc-result-contract.js'
 import { qaTokenEnvDefault } from '../../src/migrations/qa-token-env-default.js'
+import { qaPhaseReorder } from '../../src/migrations/qa-phase-reorder.js'
 
 function tmp() {
   return mkdtempSync(join(tmpdir(), 'harness-mig-'))
@@ -260,6 +261,58 @@ describe('doc-contracts-sync (Wave 3)', () => {
       })
       expect(await docContractsSync.verify(dir)).toBe(true)
       expect(await docContractsSync.detect(dir)).toBe(false)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+})
+
+describe('qa-phase-reorder (Fase 7, D7 backcompat)', () => {
+  test('normaliza gates.review aprobado sin reabrir cerrados ni tocar tests_run legacy', async () => {
+    const dir = tmp()
+    try {
+      writeJson(dir, 'progress/T-1/state.json', {
+        ticket: 'T-1', status: 'done',
+        gates: {
+          docs: { status: 'approved', matrix_hash: 'h1' },
+          qa: { status: 'approved', matrix_hash: 'h1' },
+          tests: { status: 'approved', approved_at: '2026-01-01T00:00:00.000Z' },
+          review: { status: 'approved', failed_at: '2026-01-01T00:00:00.000Z', errors: ['viejo'] },
+        },
+      })
+      writeJson(dir, 'progress/T-1/impl.json', {
+        feature: 'T-1', files_modified: ['src/a.js'],
+        tests_run: [{ name: 'AT-1', status: 'passed', jira_test_case_id: 'TC-1' }],
+      })
+      expect(await qaPhaseReorder.detect(dir)).toBe(true)
+      const plan = await qaPhaseReorder.plan(dir)
+      expect(plan.files).toEqual(['progress/T-1/state.json'])
+      const applied = await qaPhaseReorder.apply(dir)
+      expect(applied.applied).toBe(true)
+      expect(applied.migrated).toBe(1)
+      const state = readJson(dir, 'progress/T-1/state.json')
+      expect(state.status).toBe('done')
+      expect(state.gates.review.approved_at).toBe('2026-01-01T00:00:00.000Z')
+      expect(state.gates.review.failed_at).toBeUndefined()
+      expect(state.gates.review.errors).toBeUndefined()
+      expect(readJson(dir, 'progress/T-1/impl.json').tests_run).toHaveLength(1)
+      expect(await qaPhaseReorder.verify(dir)).toBe(true)
+      expect(await qaPhaseReorder.detect(dir)).toBe(false)
+      expect((await qaPhaseReorder.apply(dir)).applied).toBe(false)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  test('no toca un ticket legacy con matrix_hash no nulo y gates.qa ausente', async () => {
+    const dir = tmp()
+    try {
+      writeJson(dir, 'progress/T-1/state.json', {
+        ticket: 'T-1',
+        gates: {
+          docs: { status: 'approved', matrix_hash: 'h1' },
+          review: { status: 'approved' },
+        },
+      })
+      expect(await qaPhaseReorder.detect(dir)).toBe(false)
+      expect((await qaPhaseReorder.apply(dir)).applied).toBe(false)
+      expect(await qaPhaseReorder.verify(dir)).toBe(true)
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })

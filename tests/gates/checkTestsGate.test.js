@@ -1,6 +1,6 @@
 import os from 'os'
 import { join } from 'path'
-import { mkdtemp, mkdir, writeFile, rm, unlink } from 'fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, unlink } from 'fs/promises'
 import { execSync } from 'child_process'
 import { checkTestsGate, missingAutomatedDeclarations } from '../../src/gates/checkpoint.js'
 import { writeMatrixApproval } from '../../src/jira/reconcile.js'
@@ -227,5 +227,81 @@ describe('checkTestsGate — decisión por JSON', () => {
     const res = await checkTestsGate('PROJ-1', cwd)
     expect(res.passed).toBe(false)
     expect(res.errors.join(' ')).toContain('ilegible')
+  })
+
+  test('P-5: avisa sin mcp_evidence ni no_mcp_reason cuando el ticket toca un sistema con MCP', async () => {
+    cwd = await setup({
+      qaJson: {
+        feature: 'PROJ-1',
+        automated_tests: [{
+          name: 'AT-1', artifact: 'src/foo.js',
+          check: 'node -e "process.exit(require(\'fs\').existsSync(\'src/foo.js\') ? 0 : 1)"',
+        }],
+        manual_tests: [],
+      },
+      discovery: {
+        feature: 'PROJ-1',
+        behavior: [{ id: 'B1', statement: 'lee metadata del sistema crm', requirements: ['R1.1'] }],
+      },
+    })
+    await writeFile(join(cwd, 'harness.config.json'), JSON.stringify({
+      mcp: { servers: { crm: { transport: 'http', url: 'http://localhost:9999/mcp' } } },
+    }))
+
+    const warn = await checkTestsGate('PROJ-1', cwd)
+    expect(warn.passed).toBe(true)
+    expect((warn.warnings ?? []).join(' ')).toContain('mcp_evidence')
+    expect((warn.warnings ?? []).join(' ')).toContain('crm')
+
+    const implPath = join(cwd, 'progress', 'PROJ-1', 'impl.json')
+    const impl = JSON.parse(await readFile(implPath, 'utf8'))
+    impl.mcp_evidence = [{ server: 'crm', tool: 'list_objects', summary: 'metadata leída', result_hash: 'h' }]
+    await writeFile(implPath, JSON.stringify(impl))
+    const ok = await checkTestsGate('PROJ-1', cwd)
+    expect(ok.warnings ?? []).toEqual([])
+
+    impl.mcp_evidence = []
+    impl.notes = 'no_mcp_reason: servidor no disponible en este entorno'
+    await writeFile(implPath, JSON.stringify(impl))
+    const fallback = await checkTestsGate('PROJ-1', cwd)
+    expect(fallback.warnings ?? []).toEqual([])
+  })
+
+  test('D3: post_impl_matrix deriva tests_run de QA y acepta impl legacy con warning', async () => {
+    const qaJson = {
+      feature: 'PROJ-1',
+      automated_tests: [{
+        name: 'AT-1', artifact: 'src/foo.js', covers: ['R1.1'], basis: 'requirement',
+        type: 'live-api',
+        result: 'El recurso queda disponible de forma observable',
+        result_kind: 'state',
+        check: 'node -e "process.exit(require(\'fs\').existsSync(\'src/foo.js\') ? 0 : 1)"',
+      }],
+      manual_tests: [],
+    }
+    cwd = await setup({ qaJson, testsRun: [] })
+    const implPath = join(cwd, 'progress', 'PROJ-1', 'impl.json')
+    const impl = JSON.parse(await readFile(implPath, 'utf8'))
+    delete impl.tests_run
+    await writeFile(implPath, JSON.stringify(impl))
+
+    const derived = await checkTestsGate('PROJ-1', cwd, {
+      postImplMatrix: true,
+      qaEvidence: { 'AT-1': { status: 'passed' } },
+    })
+    expect(derived.passed).toBe(true)
+    expect(derived.warnings ?? []).toEqual([])
+    expect(derived.derived_tests_run).toEqual([
+      { name: 'AT-1', status: 'passed', jira_test_case_id: null },
+    ])
+
+    const { deriveTestsRunFromEvidence } = await import('../../src/gates/checkpoint.js')
+    expect(deriveTestsRunFromEvidence(qaJson, {})[0]).toMatchObject({ name: 'AT-1', status: 'not_run' })
+
+    impl.tests_run = [{ name: 'AT-1', status: 'passed', jira_test_case_id: 'PROJ-10' }]
+    await writeFile(implPath, JSON.stringify(impl))
+    const legacy = await checkTestsGate('PROJ-1', cwd, { postImplMatrix: true })
+    expect(legacy.passed).toBe(true)
+    expect((legacy.warnings ?? []).join(' ')).toContain('tests_run legacy')
   })
 })
