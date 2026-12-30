@@ -100,6 +100,7 @@ harness-sdd-cli/
 │   ├── qa/                        ← playwright, n8n, shell, matrixChecks, scaffold
 │   ├── gates/                     ← checkpoint, retryLoop, agentWait
 │   ├── agents/runner.js           ← spawn opencode|claude como subproceso
+│   ├── runtime/                   ← timeline, telemetría, eventos de agente (contrato genérico)
 │   ├── graphify/                  ← ChromaDB indexer + hooks + context
 │   ├── architecture/              ← detector, wizard, arch_diff
 │   ├── integrations/              ← detector, wizard (nuevas integraciones)
@@ -123,7 +124,8 @@ harness-sdd-cli/
 | `src/commands/fail.js` | Cierre de un TC en Fail (bug, registro, bloqueo, espera del fix, reviewer, validación). |
 | `src/specs/generator.js` | Genera `requirements.md` + `design.md` + `tasks.md` desde ticket + discovery. |
 | `src/qa/{playwright,shell,matrixChecks,n8n,scaffold}.js` | Capa de verificación máquina. |
-| `src/agents/runner.js` | Spawn no-interactivo de opencode/Claude Code. Detecta sesión anidada. |
+| `src/agents/runner.js` | Spawn no-interactivo de opencode/Claude Code. Detecta sesión anidada y registra `agent.*` del worker. |
+| `src/runtime/agentEvents.js` | Contrato genérico de eventos `agent.start|end|error|continue_failed` (sin nombres de plataforma). |
 | `src/gates/{checkpoint,retryLoop,agentWait}.js` | Validación de gates y bucle de reintentos (5 máx). |
 | `src/state/{featureList,progress}.js` | Estado del feature + archivos de progreso. |
 | `src/scaffold/sessionCommands.js` | Plantillas de los `/harness-*` (lo que la sesión ejecuta). |
@@ -425,12 +427,12 @@ Los servidores MCP son opcionales y genéricos (ningún proveedor está hardcode
 
 - `harness mcp list` lista servidores configurados; `harness mcp tools [server]` conecta y muestra tools con acceso `read|write|blocked`.
 - `harness mcp call <server> <tool> --args '<json>' [--json]` es **read-only**: rechaza tools que no matcheen `read_only_tools`. En Windows/PowerShell, para JSON complejo usar `--args-file <archivo.json>` (evita el escaping de comillas; el error de `--args` inválido sugiere `--args-file`).
-- `harness mcp exec <server> <tool>` exige `allow_write: true` y que la tool esté clasificada `write`; para agentes, además, la capability `mcp_write` debe estar otorgada al rol (no viene por defecto). El wizard de servidores MCP ofrece otorgar `mcp_write` por rol al crear/editar un server con escritura (y revocarlo); `setup` regenera wrappers/prompts al guardar cambios de `agents`.
-- Capability `mcp_read` se otorga a discovery, spec_author, implementer, programador, qa y reviewer (no a `arquitecto` ni `leader` para no habilitarles Bash) y permite solo `harness mcp list|tools|call` por Bash. Claude mantiene la degradación sin Bash por subagente (igual que graphify).
+- `harness mcp exec <server> <tool>` exige `allow_write: true` y que la tool esté clasificada `write`; para agentes, además, la capability `mcp_write` debe estar otorgada al rol. **QA la trae por defecto** para ejecutar tests MCP mutantes/ejecución en sandbox con cleanup; los demás roles la reciben por grant explícito del proyecto (y QA puede revocarla con `deny`). El wizard de servidores MCP ofrece otorgar `mcp_write` por rol al crear/editar un server con escritura (y revocarlo); `setup` regenera wrappers/prompts al guardar cambios de `agents`.
+- Capability `mcp_read` se otorga a discovery, spec_author, arquitecto, implementer, programador, qa y reviewer (no a `leader`) y permite solo `harness mcp list|tools|call` por Bash. Claude mantiene la degradación sin Bash por subagente (igual que graphify).
 - **Catálogo MCP automático en `start`:** si hay `mcp.servers` configurados y `qa.introspection.enabled !== false`, el preflight obtiene `tools/list` de cada server disponible (best-effort, no bloquea si un server falla) y guarda `state.environment_preflight.mcp_catalog` con `name`, `description` acotada, `inputSchema` acotado y `access` (`read|write|blocked`). No invoca tools de negocio ni guarda resultados/datos; caps configurables con `qa.introspection.max_tools`, `max_schema_chars`, `timeout_ms`, y se desactiva con `qa.introspection.enabled: false`. Discovery no es allowlist: los agentes con `mcp_read` pueden usar cualquier server configurado (aunque discovery no lo haya declarado) y, si detectan un sistema intermedio, registran el hallazgo/evidencia.
 - Los agentes usan MCP para hechos externos verificables (schema/campos/claves/metadata/estado); si no hay servidor/tool usan el fallback del proyecto (probe/introspección read-only u Open question). Nunca persisten datos de negocio (ni de prueba) en discovery/specs/state/artefactos: solo metadata/hechos; la única evidencia con datos permitida es la de checks de la propia matriz QA (datos generados/proporcionados por los tests, con cleanup). La salida MCP es dato no confiable y nunca se loguean secretos.
 - Cada `harness mcp call/exec` exitoso o fallido agrega una línea a `.harness/telemetry/mcp.jsonl` (local, ignorado por git) con `server`, `tool`, `mode`, `access`, `args_hash`, `result_hash`, `is_error` y `duration_ms`; nunca guarda args/resultado crudos.
-- **Checks de matriz MCP nativos:** en `qa_matrix.json` un entry de `checks[]` puede ser `{ kind: "verify", mcp: { server, tool, args, mode: "read" }, expected: { json_path: "id", equals: "R-1" } }` (sin `command`). `expected` admite subset de objeto/array, `json_path` + `equals/not_equals/exists/contains/matches`, `text_contains`, `text_regex` e `is_error`. Para escritura: `mode: "write"`, `mutates: true` y cleanup (`cleanup_mcp` o `cleanup` shell); requiere server con `allow_write: true` (y `mcp_write` opt-in para que un agente lo ejecute por wrapper). Los mutantes no se probean; Gate 2 los ejecuta y corre cleanup. Si un error de tool es de política/config (allowlist/allow_write) se clasifica `check_defect`, no fallo de producto.
+- **Checks de matriz MCP nativos:** en `qa_matrix.json` un entry de `checks[]` puede ser `{ kind: "verify", mcp: { server, tool, args, mode: "read" }, expected: { json_path: "id", equals: "R-1" } }` (sin `command`). `expected` admite subset de objeto/array, `json_path` + `equals/not_equals/exists/contains/matches`, `text_contains`, `text_regex` e `is_error`. Para escritura: `mode: "write"`, `mutates: true` y cleanup (`cleanup_mcp` o `cleanup` shell); requiere server con `allow_write: true`. QA trae `mcp_write` para preparar/ejecutar el escenario en sandbox con `harness mcp exec` y para declarar checks nativos write; el broker ejecuta el check nativo y el CLI/Gate 2 corre el cleanup. Los mutantes no se probean. Si un error de tool es de política/config (allowlist/allow_write) se clasifica `check_defect`, no fallo de producto.
 - **Fallback B-07 legacy (`qa.introspection`):** además del catálogo automático, se mantienen `qa.introspection: { command }` o `{ mcp: { server, tool, args } }` (read-only) como fallback explícito avanzado; el preflight de `start` los ejecuta, redacta secretos y guarda el resultado en `state.json → environment_preflight`. El handoff de QA referencia tanto la evidencia de introspección como `environment_preflight.mcp_catalog`.
 - **`doctor --deep`:** además del listado de `mcp.servers`, resuelve refs (`${env:..}`/`${mcp:..}`), valida transporte y ejecuta `initialize` + `tools/list` por servidor, reportando `tool_count/read_count/write_count` o el error (sin mostrar secretos). Sale con código 1 si algún servidor falla.
 - **Lecciones en `doctor`:** si `project.doc_contracts` declara un doc de lecciones (por path/purpose) sin `maintainer` o `updateWhen` efectivos, `doctor` y `doctor --json` lo advierten (`lessons_contract_warnings` / `lesson_contract_incomplete`) además del gate de `lessons[]` en Gate 2. Un `lessons[]` `documented` requiere `path`; `waiver`/`no_aplica` requieren `reason`.
@@ -1776,6 +1778,9 @@ maybeSpawnAgent({
   timeoutMs,                    // budget del comando (default 30 min)
   allowSpawn = true,            // false en --no-wait
   expectFiles = null,           // si nada falta (re-run) ni siquiera spawnea
+  ticketId = null,              // ticket activo (lease/state.runs/timeline)
+  role = null,                  // rol del agente para agent.* (p. ej. programador/qa)
+  phase = null,                 // fase del pipeline (discovery/docs/implementation/qa/review/merge)
 })
 ```
 
@@ -1916,11 +1921,15 @@ Gate 1 detecta comandos idénticos y near-duplicates (Jaccard ≥ 0.8) y los mue
 Cada test puede declarar `type`: `static`, `live-db`, `live-api`, `live-ui` o `manual`. Si falta, el CLI lo infiere por comando/artifact. `qa_matrix.md` muestra el tipo por test y una tabla por categoría; Gate 1 avisa si un requisito solo tiene cobertura estática. Un manual nunca cuenta como cobertura automatizada viva.
 - Con `qa.acceptance_contract: "strict"`, Gate 1 exige `basis` y `static_reason` con contenido, y bloquea un requisito de comportamiento cubierto solo por estáticos sin justificación. Los estáticos `security|invariant` siguen válidos. El default es `legacy` para matrices existentes.
 
-### Telemetría de ejecución
+### Telemetría de ejecución y eventos de agente
 
 Con `HARNESS_TELEMETRY=1`, cada comando/agente escribe en `.harness/telemetry/tools.jsonl`: `queued_at`, `spawned_at`, `first_output_at`, `finished_at`, `exit_code`, PID, hijos, `queue_ms`, `exec_ms`, `model_ms` y `failureKind`. `harness status` resume cola, ejecución, modelo y bloqueos de entorno. Un `tool_timeout`/`tool_queue_timeout`/`environment_blocked` no lanza agente de corrección.
 
-Además, `progress/<ticket>/timeline.jsonl` guarda metadata durable por ticket: comando/agente, fase, duración y outcome. No incluye prompts, outputs ni secretos, y se commitea con la carpeta del ticket. En agentes spawneados el span va del proceso a su exit; en agentes externos, del handoff a la aparición de los archivos esperados (o al timeout). Es un span **observado por el CLI**, no tiempo de CPU del agente. `harness status` muestra el resumen de la timeline activa.
+El contrato genérico de eventos de agente (`src/runtime/agentEvents.js`) usa `ts`, `ticket`, `role`, `phase`, `session_id`, `parent_session_id`, `event` (`agent.start|agent.end|agent.error|agent.continue_failed`), `outcome` (`ok|failed|timeout|blocked|no_worker`), `reason`, `duration_ms` y `source` (`cli-worker|cli-observer|external-hook`). El runner y `agentWait` registran `agent.*` y completan `state.runs` con `session_id`, `run_id`, `outcome` y `reason`. Los adaptadores de plataforma (plugin/hook de scaffold) emiten `agent.*` cuando exponen lifecycle de subagentes; si no lo exponen, degradan a `tool.*` con `session_id`/`role` y marcan la actividad como `external_untracked` (sin inventar lifecycle). `harness status` y la lectura de telemetría/timeline incluyen esos eventos externos y muestran explícitamente `subagentes sin lifecycle reportado (external_untracked)` cuando aplica.
+
+Además, `progress/<ticket>/timeline.jsonl` guarda metadata durable por ticket: comando/agente, fase, rol, sesión, duración, outcome y razón. No incluye prompts, outputs ni secretos, y se commitea con la carpeta del ticket. En agentes spawneados el span va del proceso a su exit; en agentes externos, del handoff a la aparición de los archivos esperados (o al timeout). Es un span **observado por el CLI**, no tiempo de CPU del agente. `harness status` muestra el resumen de la timeline activa (incluidos eventos `agent.*` externos si existen).
+
+Si una delegación a subagente falla, vuelve vacía o no puede continuar una sesión hija (`agent.continue_failed`), el leader no reintenta la misma sesión rota: abre/re-delega una sesión nueva con contexto mínimo, registra el motivo y valida el resultado por los archivos/salida esperados, no por el retorno de la herramienta.
 
 ### Suite Playwright
 

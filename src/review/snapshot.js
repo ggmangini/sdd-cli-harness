@@ -1,7 +1,12 @@
 import fsExtra from 'fs-extra'
 import { join } from 'path'
 import { createHash } from 'crypto'
-import { reviewScopeHash, reviewScopeEntries, implProductContract } from '../qa/reviewScope.js'
+import {
+  reviewScopeHash,
+  reviewScopeEntries,
+  implProductContract,
+  REVIEW_SCOPE_VERSION,
+} from '../qa/reviewScope.js'
 
 const { readFile, writeFile, ensureDir } = fsExtra
 
@@ -38,6 +43,7 @@ export async function writeReviewSnapshot(featureId, cwd = process.cwd()) {
   if (!scopeHash) return null
   const snapshot = {
     feature: featureId,
+    review_scope_version: REVIEW_SCOPE_VERSION,
     scope_hash: scopeHash,
     impl_hash: implHash,
     files: entries.map(entry => ({ path: entry.path, hash: entry.hash })),

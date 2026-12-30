@@ -210,16 +210,18 @@ function validateShellScript(script) {
     timeout: 2000,
     windowsHide: true,
   })
-  if (res.error?.code === 'ENOENT') {
-    return { errors: [], skipped: true, reason: `${shell} no disponible` }
+  if (res.error?.code === 'ENOENT' || res.error?.code === 'ETIMEDOUT') {
+    return { errors: [], skipped: true, reason: `${shell} no disponible (${res.error.code})` }
   }
   if (res.error) {
     return { errors: [`no se pudo validar shell: ${firstLine(res.error.message)}`], skipped: false }
   }
-  const stderr = String(res.stderr || res.stdout || '')
+  // WSL en Windows puede devolver UTF-16LE con NULs intercalados: normalizar
+  // antes de clasificar el error como parser no utilizable.
+  const stderr = String(res.stderr || res.stdout || '').replace(/\u0000/g, '')
   // En Windows, `bash` puede existir como relay de WSL sin distro instalada:
   // no es un error de sintaxis del check, es un parser no utilizable.
-  if (/WSL|execvpe|No such file or directory|not recognized/i.test(stderr)) {
+  if (/WSL|execvpe|No such file or directory|not recognized|E_UNEXPECTED|Catastrophic failure|Bash\/Service/i.test(stderr)) {
     return { errors: [], skipped: true, reason: `bash no utilizable: ${firstLine(stderr)}` }
   }
   if (res.status !== 0) {

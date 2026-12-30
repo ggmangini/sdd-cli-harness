@@ -126,6 +126,95 @@ describe('validateDiscovery — contrato máquina', () => {
     expect(res.errors.join(' ')).toContain('source')
   })
 
+  test('behavior lifecycle: deferred/conditional/out_of_scope exigen reason; conditional exige applies_when', async () => {
+    const json = {
+      feature: 'PROJ-1',
+      arch_impact: false,
+      arch_signals: [],
+      fields: [], functions: [], contracts: [],
+      behavior: [
+        { id: 'B5', statement: 'Relación diferida', status: 'deferred' },
+        { id: 'B6', statement: 'Transición condicional', status: 'conditional', reason: 'depende de DA-020' },
+        { id: 'B7', statement: 'Algo raro', status: 'later', reason: 'x' },
+        { id: 'B8', statement: 'No aplica', status: 'out_of_scope', reason: 'inferida por convención' },
+      ],
+      tasks: [],
+    }
+    cwd = await setup(json)
+    const res = await validateDiscovery('PROJ-1', ticket, false, cwd)
+    expect(res.valid).toBe(false)
+    const text = res.errors.join(' ')
+    expect(text).toContain('status=deferred debe declarar "reason"')
+    expect(text).toContain('status=conditional debe declarar "applies_when"')
+    expect(text).toContain('status inválido')
+    expect(text).not.toContain('B8')
+  })
+
+  test('behavior no activo medible no exige source/measured_at; active sí', async () => {
+    const json = {
+      feature: 'PROJ-1',
+      arch_impact: false,
+      arch_signals: [],
+      fields: [], functions: [], contracts: [],
+      behavior: [
+        { id: 'B1', statement: 'Activo en menos de 2s' },
+        { id: 'B5', statement: 'Diferido en menos de 2s', status: 'deferred', reason: 'no aplica todavía' },
+      ],
+      tasks: [],
+    }
+    cwd = await setup(json)
+    const res = await validateDiscovery('PROJ-1', ticket, false, cwd)
+    expect(res.valid).toBe(false)
+    expect(res.errors.join(' ')).toContain('B1')
+    expect(res.errors.join(' ')).not.toContain('B5')
+  })
+
+  test('tasks: owner inválido y path de otro ticket se rechazan', async () => {
+    const json = {
+      feature: 'PROJ-1',
+      arch_impact: false,
+      arch_signals: [],
+      fields: [], functions: [], contracts: [], behavior: [],
+      tasks: [
+        { title: 'Tarea desconocida', owner: 'alien', files: ['src/a.js'] },
+        { title: 'Tocar otro ticket', files: ['progress/PRYE9Q2-20/checks/verify.cjs'] },
+      ],
+    }
+    cwd = await setup(json)
+    const res = await validateDiscovery('PROJ-1', ticket, false, cwd)
+    expect(res.valid).toBe(false)
+    expect(res.errors.join(' ')).toContain('owner inválido')
+    expect(res.errors.join(' ')).toContain('progress/PRYE9Q2-20')
+    expect(res.errors.join(' ')).toContain('otro ticket')
+  })
+
+  test('tasks: respeta boundary source_paths/source_exceptions y docs con contrato', async () => {
+    const json = {
+      feature: 'PROJ-1',
+      arch_impact: false,
+      arch_signals: [],
+      fields: [], functions: [], contracts: [], behavior: [],
+      tasks: [
+        { title: 'Implementar', owner: 'programador', files: ['src/a.js', 'docs/runbook.md'] },
+        { title: 'Fuera de scope', owner: 'programador', files: ['db/migrate.sql'] },
+      ],
+    }
+    cwd = await setup(json)
+    await writeFile(join(cwd, 'harness.config.json'), JSON.stringify({
+      project: {
+        source_paths: ['src/'],
+        doc_contracts: { 'docs/runbook.md': { readers: ['leader'], maintainer: 'leader' } },
+      },
+    }))
+    const res = await validateDiscovery('PROJ-1', ticket, false, cwd)
+    expect(res.valid).toBe(false)
+    const text = res.errors.join(' ')
+    expect(text).toContain('db/migrate.sql')
+    expect(text).toContain('fuera de la frontera')
+    expect(text).not.toContain('docs/runbook.md')
+    expect(text).not.toContain('src/a.js')
+  })
+
   test('exige environment cuando el ticket usa servicios/credenciales', async () => {
     const apiTicket = {
       ...ticket,

@@ -59,6 +59,8 @@ export async function collectDocImpact(featureId, cwd = process.cwd(), { resolut
   const review = await readOutput('reviewer', featureId, cwd).catch(() => null)
   const docFindings = (review?.findings ?? []).filter(finding =>
     finding && typeof finding === 'object' && finding.object === 'docs' &&
+    finding.material !== false && finding.hygiene !== true &&
+    String(finding.impact ?? '').trim() !== 'informational' &&
     !isFindingResolved(finding, resolutions)
   )
   if (docFindings.length > 0) {
@@ -115,21 +117,15 @@ export async function consolidateDocReview(featureId, { gate = 'docs' } = {}, cw
   }
 
   const status = reviewStatus(validated, errors)
+  // Reconciliación por estado vigente: `impacts` refleja solo los artefactos y
+  // findings actuales. Un impacto open viejo no debe sobrevivir si su fuente ya
+  // se actualizó/desapareció; las resoluciones históricas se conservan aparte.
   const review = {
     ...previous,
     status,
     updated_at: new Date().toISOString(),
     resolutions: Array.isArray(previous.resolutions) ? previous.resolutions : [],
-    impacts: [
-      ...(Array.isArray(previous.impacts)
-        ? previous.impacts.filter(item => {
-            if (item.gate === gate && validated.some(next => next.role === item.role)) return false
-            if (status === 'complete' && item.status === 'open') return false
-            return true
-          })
-        : []),
-      ...validated,
-    ],
+    impacts: validated,
   }
   await updateTicketState(featureId, { doc_review: review }, cwd).catch(() => {})
   return { review, errors, warnings }

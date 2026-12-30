@@ -72,7 +72,8 @@ export function grantMcpWrite(config = {}, roles = []) {
     if (!role) continue
     const entry = next.agents.capabilities[role] ?? { grant: [], deny: [] }
     const grant = [...new Set([...(entry.grant ?? []), 'mcp_write'])]
-    next.agents.capabilities[role] = { ...entry, grant }
+    const deny = (entry.deny ?? []).filter(id => id !== 'mcp_write')
+    next.agents.capabilities[role] = { ...entry, grant, deny }
   }
   return next
 }
@@ -85,6 +86,8 @@ export function revokeMcpWrite(config = {}, roles = []) {
     const entry = caps[role]
     if (!entry) continue
     entry.grant = (entry.grant ?? []).filter(id => id !== 'mcp_write')
+    // `qa` trae mcp_write base: revocarla requiere deny explícito.
+    entry.deny = [...new Set([...(entry.deny ?? []), 'mcp_write'])]
   }
   return next
 }

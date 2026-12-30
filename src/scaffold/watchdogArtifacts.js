@@ -88,14 +88,20 @@ const WATCHDOG_POLICY_CONTENT = `export function createWatchdogPolicy({
 
 const OPENCODE_PLUGIN_CONTENT = `import { Plugin } from "@opencode/plugin"
 import { appendFile, mkdir } from "node:fs/promises"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { createWatchdogPolicy } from "../../../.harness/runtime/watchdog-policy.mjs"
 
 // Instalado por harness-sdd-cli. Aplica límites a shell tools de OpenCode,
 // registra telemetría y (opt-in) vigila colas de tools por eventos.
+// Observabilidad de agentes: si la plataforma expone lifecycle de sesiones o
+// subagentes se emiten eventos agent.* (source: external-hook); si no lo
+// expone, se degrada a tool.* con external_untracked y no se inventa lifecycle.
 const STATIC_MS = 60 * 1000
 const DB_API_MS = 120 * 1000
 const HEAVY_MS = 180 * 1000
+const AGENT_EVENTS = new Set(["agent.start", "agent.end", "agent.error", "agent.continue_failed"])
+const SUBAGENT_TOOL_RE = /^(?:agent|subagent|task|delegate|spawn)(?:[._-].*)?$/i
 
 function timeoutFor(command) {
   const cmd = String(command || "")
@@ -105,17 +111,99 @@ function timeoutFor(command) {
   return HEAVY_MS
 }
 
+function resolveTicket() {
+  if (process.env.HARNESS_TICKET) return String(process.env.HARNESS_TICKET)
+  try {
+    const list = JSON.parse(readFileSync(join(process.cwd(), "feature_list.json"), "utf8"))
+    const active = (Array.isArray(list) ? list : [])
+      .filter(item => ["in_progress", "paused", "blocked", "discovering", "spec_ready"].includes(item?.status))
+      .sort((a, b) => {
+        const rank = status => status === "in_progress" ? 0 : status === "discovering" ? 1 : status === "spec_ready" ? 2 : 3
+        return rank(a?.status) - rank(b?.status)
+      })
+    if (active[0]?.jira_id) return String(active[0].jira_id)
+  } catch { /* sin lista */ }
+  try {
+    const text = readFileSync(join(process.cwd(), "progress", "current.md"), "utf8")
+    const match = text.match(/\\*\\*Ticket:\\*\\*\\s*([A-Za-z0-9_-]+)/)
+    if (match) return match[1]
+  } catch { /* sin handoff */ }
+  return null
+}
+
+function propsOf(event) {
+  return event?.properties || event?.data || event?.payload || event || {}
+}
+
+function roleOf(props) {
+  return props?.role || props?.agent || props?.agent_type || props?.subagent_type || props?.agentName || null
+}
+
+function sessionOf(props) {
+  return props?.sessionID || props?.session_id || props?.session?.id || props?.agent_id || null
+}
+
+function parentSessionOf(props) {
+  return props?.parentSessionID || props?.parent_session_id || props?.parentID || props?.parent_id || props?.session?.parentID || props?.session?.parentId || null
+}
+
+function isSubagentTool(props, tool) {
+  return Boolean(props?.subagent || props?.subagent_type || (tool && SUBAGENT_TOOL_RE.test(String(tool))))
+}
+
+function normalizeLifecycle(event) {
+  const type = String(event?.type || "")
+  const props = propsOf(event)
+  const raw = String(props.event || props.hook_event_name || type || "").toLowerCase()
+  if (!raw || /tool/.test(raw)) return null
+  let eventName = null
+  if (AGENT_EVENTS.has(raw)) eventName = raw
+  else if (/continue[_ .-]?fail/.test(raw)) eventName = "agent.continue_failed"
+  else if (/(agent|subagent|session).*(start|created|spawned|running)/.test(raw)) eventName = "agent.start"
+  else if (/(agent|subagent|session).*(end|stop|completed|finished|idle)/.test(raw)) eventName = "agent.end"
+  else if (/(agent|subagent|session).*(error|fail|abort|cancel)/.test(raw)) eventName = "agent.error"
+  if (!eventName) return null
+  const status = String(props.status || props.outcome || "").toLowerCase()
+  let outcome = eventName === "agent.start" ? "running" : "ok"
+  if (/timeout/.test(status)) outcome = "timeout"
+  else if (/block/.test(status)) outcome = "blocked"
+  else if (/error|fail|abort|cancel/.test(status)) outcome = "failed"
+  if (eventName === "agent.error" || eventName === "agent.continue_failed") {
+    outcome = /timeout/.test(status) ? "timeout" : /block/.test(status) ? "blocked" : "failed"
+  }
+  const rawDuration = props.durationMs ?? props.duration_ms
+  const durationMs = rawDuration === null || rawDuration === undefined || rawDuration === "" ? null : Number(rawDuration)
+  return {
+    ts: new Date().toISOString(),
+    ticket: props.ticket || resolveTicket(),
+    role: roleOf(props),
+    phase: props.phase || null,
+    session_id: sessionOf(props),
+    parent_session_id: parentSessionOf(props),
+    event: eventName,
+    outcome,
+    reason: props.reason || props.error || (eventName === "agent.error" || eventName === "agent.continue_failed" ? (status || eventName) : null),
+    duration_ms: Number.isFinite(durationMs) ? durationMs : null,
+    source: "external-hook",
+    adapter: "opencode-plugin",
+  }
+}
+
 function normalizeToolEvent(event) {
   const type = String(event?.type || "")
-  const props = event?.properties || event?.data || event?.payload || event || {}
-  const sessionID = props.sessionID || props.session_id || props.session?.id
+  const props = propsOf(event)
+  const sessionID = sessionOf(props)
   const callID = props.callID || props.callId || props.toolCallID || props.tool_call_id || props.id
   const tool = props.tool || props.toolName || props.name
+  const role = roleOf(props)
+  const parentSessionID = parentSessionOf(props)
+  const subagent = isSubagentTool(props, tool)
   const status = String(props.status || props.state?.status || "").toLowerCase()
   if (!/tool/i.test(type) && !tool) return { kind: "unknown" }
-  if (/pending|queued|requested/.test(status) || /tool\\.(call|request|queue)/i.test(type)) return { kind: "queued", sessionID, callID, tool }
-  if (/running|started|executing/.test(status) || /tool\\.(start|execut)/i.test(type)) return { kind: "started", sessionID, callID, tool }
-  if (/completed|failed|error|cancel/.test(status) || /tool\\.(complete|finish|error|fail)/i.test(type)) return { kind: "finished", sessionID, callID, tool }
+  const base = { sessionID, session_id: sessionID, role, parent_session_id: parentSessionID, subagent }
+  if (/pending|queued|requested/.test(status) || /tool\\.(call|request|queue)/i.test(type)) return { kind: "queued", callID, tool, ...base }
+  if (/running|started|executing/.test(status) || /tool\\.(start|execut)/i.test(type)) return { kind: "started", callID, tool, ...base }
+  if (/completed|failed|error|cancel/.test(status) || /tool\\.(complete|finish|error|fail)/i.test(type)) return { kind: "finished", callID, tool, ...base }
   return { kind: "unknown", type }
 }
 
@@ -142,7 +230,7 @@ export default Plugin.define({
     if (!ctx.shell?.hook) missing.push("shell.hook")
     if (typeof ctx.session?.interrupt !== "function") missing.push("session.interrupt")
     if (missing.length > 0) {
-      await record({ phase: "watchdog.degraded", missing })
+      await record({ phase: "watchdog.degraded", missing, agent_lifecycle: "unavailable" })
       return
     }
 
@@ -153,17 +241,48 @@ export default Plugin.define({
 
     await ctx.tool.hook("execute.before", (event) => {
       const res = policy.onStarted(event)
-      void record({ phase: "tool.before", tool: event.tool, sessionID: event.sessionID, ...res })
+      const props = propsOf(event)
+      const subagent = isSubagentTool(props, event.tool)
+      void record({
+        phase: "tool.before",
+        tool: event.tool,
+        sessionID: event.sessionID,
+        session_id: sessionOf(props),
+        role: roleOf(props),
+        subagent,
+        ...(subagent ? { external_untracked: true } : {}),
+        ...res,
+      })
     })
     await ctx.tool.hook("execute.after", (event) => {
       const res = policy.onFinished(event)
-      void record({ phase: "tool.after", tool: event.tool, status: event.status, sessionID: event.sessionID, ...res })
+      const props = propsOf(event)
+      const subagent = isSubagentTool(props, event.tool)
+      void record({
+        phase: "tool.after",
+        tool: event.tool,
+        status: event.status,
+        sessionID: event.sessionID,
+        session_id: sessionOf(props),
+        role: roleOf(props),
+        subagent,
+        ...(subagent ? { external_untracked: true } : {}),
+        ...res,
+      })
     })
     await ctx.shell.hook("create.before", (event) => {
       const max = timeoutFor(event.command)
       const current = Number(event.timeout) || max
       event.timeout = Math.min(current, max)
-      void record({ phase: "shell.before", command: event.command, cwd: event.cwd, timeout: event.timeout })
+      const props = propsOf(event)
+      void record({
+        phase: "shell.before",
+        command: event.command,
+        cwd: event.cwd,
+        timeout: event.timeout,
+        session_id: sessionOf(props),
+        role: roleOf(props),
+      })
     })
 
     const controller = new AbortController()
@@ -188,10 +307,24 @@ export default Plugin.define({
     void (async () => {
       try {
         for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+          const lifecycle = normalizeLifecycle(event)
+          if (lifecycle) {
+            void record(lifecycle)
+            continue
+          }
           const normalized = normalizeToolEvent(event)
           if (normalized.kind === "queued") {
             const res = policy.onQueued(normalized)
-            void record({ phase: "tool.queued", tool: normalized.tool, sessionID: normalized.sessionID, ...res })
+            void record({
+              phase: "tool.queued",
+              tool: normalized.tool,
+              sessionID: normalized.sessionID,
+              session_id: normalized.session_id,
+              role: normalized.role,
+              subagent: normalized.subagent,
+              ...(normalized.subagent ? { external_untracked: true } : {}),
+              ...res,
+            })
           } else if (normalized.kind === "started") {
             policy.onStarted(normalized)
           } else if (normalized.kind === "finished") {
@@ -214,21 +347,117 @@ export default Plugin.define({
 `
 
 const CLAUDE_HOOK_CONTENT = `import { appendFile, mkdir } from "node:fs/promises"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
 // Instalado por harness-sdd-cli. Claude Code pasa el evento por stdin.
+// Emite agent.* si el payload/hook corresponde a lifecycle de subagente; si
+// no lo expone, degrada a tool.* con session/role y external_untracked.
 const phase = process.argv[2] || "event"
 let raw = ""
 for await (const chunk of process.stdin) raw += chunk
 let payload = {}
 try { payload = raw ? JSON.parse(raw) : {} } catch { /* evento no JSON */ }
+
+const AGENT_EVENTS = new Set(["agent.start", "agent.end", "agent.error", "agent.continue_failed"])
+const SUBAGENT_TOOL_RE = /^(?:agent|subagent|task|delegate|spawn)(?:[._-].*)?$/i
+
+function resolveTicket() {
+  if (process.env.HARNESS_TICKET) return String(process.env.HARNESS_TICKET)
+  try {
+    const list = JSON.parse(readFileSync(join(process.cwd(), "feature_list.json"), "utf8"))
+    const active = (Array.isArray(list) ? list : [])
+      .filter(item => ["in_progress", "paused", "blocked", "discovering", "spec_ready"].includes(item?.status))
+      .sort((a, b) => {
+        const rank = status => status === "in_progress" ? 0 : status === "discovering" ? 1 : status === "spec_ready" ? 2 : 3
+        return rank(a?.status) - rank(b?.status)
+      })
+    if (active[0]?.jira_id) return String(active[0].jira_id)
+  } catch { /* sin lista */ }
+  try {
+    const text = readFileSync(join(process.cwd(), "progress", "current.md"), "utf8")
+    const match = text.match(/\\*\\*Ticket:\\*\\*\\s*([A-Za-z0-9_-]+)/)
+    if (match) return match[1]
+  } catch { /* sin handoff */ }
+  return null
+}
+
+function roleOf() {
+  return payload.role || payload.agent_type || payload.subagent_type || payload.agent || null
+}
+
+function sessionOf() {
+  return payload.session_id || payload.sessionId || payload.session?.id || payload.agent_id || null
+}
+
+function parentSessionOf() {
+  return payload.parent_session_id || payload.parentSessionId || payload.parent_sessionID || null
+}
+
+function lifecycleEventName() {
+  const arg = String(phase || "").toLowerCase()
+  if (arg === "agent-start" || arg === "agent.start") return "agent.start"
+  if (arg === "agent-end" || arg === "agent.end") return "agent.end"
+  if (arg === "agent-error" || arg === "agent.error") return "agent.error"
+  if (arg === "agent-continue-failed" || arg === "agent.continue_failed") return "agent.continue_failed"
+  const rawName = String(payload.event || payload.hook_event_name || payload.type || "").toLowerCase()
+  if (!rawName || /tool/.test(rawName)) return null
+  if (AGENT_EVENTS.has(rawName)) return rawName
+  if (/continue[_ .-]?fail/.test(rawName)) return "agent.continue_failed"
+  if (/(agent|subagent).*(start|spawned)/.test(rawName)) return "agent.start"
+  if (/(agent|subagent).*(end|stop|completed|finished)/.test(rawName)) return "agent.end"
+  if (/(agent|subagent).*(error|fail|abort|cancel)/.test(rawName)) return "agent.error"
+  return null
+}
+
 const dir = join(process.cwd(), ".harness", "telemetry")
 await mkdir(dir, { recursive: true }).catch(() => {})
-await appendFile(
-  join(dir, "tools.jsonl"),
-  JSON.stringify({ ts: new Date().toISOString(), source: "claude-hook", phase, ...payload }) + "\\n",
-  "utf8",
-).catch(() => {})
+const file = join(dir, "tools.jsonl")
+const eventName = lifecycleEventName()
+
+if (eventName) {
+  const status = String(payload.status || payload.outcome || "").toLowerCase()
+  let outcome = eventName === "agent.start" ? "running" : "ok"
+  if (/timeout/.test(status)) outcome = "timeout"
+  else if (/block/.test(status)) outcome = "blocked"
+  else if (/error|fail|abort|cancel/.test(status)) outcome = "failed"
+  if (eventName === "agent.error" || eventName === "agent.continue_failed") {
+    outcome = /timeout/.test(status) ? "timeout" : /block/.test(status) ? "blocked" : "failed"
+  }
+  const rawDuration = payload.duration_ms ?? payload.durationMs
+  const durationMs = rawDuration === null || rawDuration === undefined || rawDuration === "" ? null : Number(rawDuration)
+  const entry = {
+    ts: new Date().toISOString(),
+    ticket: payload.ticket || resolveTicket(),
+    role: roleOf(),
+    phase: payload.phase || null,
+    session_id: sessionOf(),
+    parent_session_id: parentSessionOf(),
+    event: eventName,
+    outcome,
+    reason: payload.reason || payload.error || (eventName === "agent.error" || eventName === "agent.continue_failed" ? (status || eventName) : null),
+    duration_ms: Number.isFinite(durationMs) ? durationMs : null,
+    source: "external-hook",
+    adapter: "claude-hook",
+  }
+  await appendFile(file, JSON.stringify(entry) + "\\n", "utf8").catch(() => {})
+} else {
+  const toolName = String(payload.tool_name || payload.tool || "")
+  const subagent = Boolean(
+    payload.subagent || payload.subagent_type ||
+    (toolName && SUBAGENT_TOOL_RE.test(toolName))
+  )
+  const entry = {
+    ts: new Date().toISOString(),
+    source: "claude-hook",
+    phase,
+    ...payload,
+    session_id: sessionOf(),
+    role: roleOf(),
+    ...(subagent ? { external_untracked: true, subagent: true } : {}),
+  }
+  await appendFile(file, JSON.stringify(entry) + "\\n", "utf8").catch(() => {})
+}
 `
 
 const CLAUDE_QUESTION_HOOK_CONTENT = `let raw = ""
@@ -287,6 +516,8 @@ if (isSubagent && (asksQuestion || questionCli)) {
 const CLAUDE_HOOKS = [
   { event: 'PreToolUse', phase: 'before', matcher: 'Bash' },
   { event: 'PostToolUse', phase: 'after', matcher: 'Bash' },
+  { event: 'SubagentStart', phase: 'agent-start', matcher: '' },
+  { event: 'SubagentStop', phase: 'agent-end', matcher: '' },
   { event: 'PreToolUse', phase: null, matcher: 'AskUserQuestion', command: `node ${CLAUDE_QUESTION_HOOK.replace(/\\/g, '/')}` },
   // Captura best-effort de la respuesta del leader en Claude.
   { event: 'PostToolUse', phase: null, matcher: 'AskUserQuestion', command: `node ${CLAUDE_QUESTION_HOOK.replace(/\\/g, '/')} capture` },

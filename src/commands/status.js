@@ -12,6 +12,7 @@ import { validateAllTestCasesPassed } from '../jira/testCases.js'
 import { readTelemetry, summarizeTelemetry, formatTelemetrySummary } from '../runtime/telemetryReport.js'
 import { latestExecutions } from '../qa/executionLedger.js'
 import { readTimelineSync, summarizeTimeline, formatTimelineSummary } from '../runtime/ticketTimeline.js'
+import { summarizeRuns } from '../runtime/agentEvents.js'
 import { lastProgressEvent } from '../runtime/progressEvents.js'
 import { checkProfileHealth } from '../config/profile.js'
 import { jsonEnvelope, jsonError, EXIT_CODES } from '../cli/json.js'
@@ -73,6 +74,7 @@ export async function statusCommand(options = {}) {
     const active = await getActive(cwd)
     const allFeatures = await readList(cwd)
     const jiraStatus = await ping()
+    const telemetry = summarizeTelemetry(await readTelemetry(cwd))
 
     console.log(chalk.cyan('\n── harness status ─────────────────────────────────\n'))
 
@@ -203,9 +205,12 @@ export async function statusCommand(options = {}) {
         }
       }
 
-      // Timeline durable del ticket (progress/<ticket>/timeline.jsonl).
-      const timeline = summarizeTimeline(readTimelineSync(cwd, active.jira_id))
-      if (timeline.events > 0) {
+      // Timeline durable del ticket (progress/<ticket>/timeline.jsonl) +
+      // eventos externos `agent.*` de telemetría local si existen.
+      const timeline = summarizeTimeline(readTimelineSync(cwd, active.jira_id), {
+        externalUntracked: telemetry.externalUntracked,
+      })
+      if (timeline.events > 0 || timeline.external?.untracked > 0) {
         console.log(chalk.cyan('\n  Timeline:'))
         for (const line of formatTimelineSummary(timeline)) {
           console.log(chalk.gray(`    ${line}`))
@@ -241,9 +246,9 @@ export async function statusCommand(options = {}) {
       }
     }
 
-    // Telemetría de ejecución: separa cola/ejecución/modelo.
-    const telemetry = summarizeTelemetry(await readTelemetry(cwd))
-    if (telemetry.runs > 0) {
+    // Telemetría de ejecución: separa cola/ejecución/modelo y actividad
+    // externa explícita (con o sin lifecycle reportado).
+    if (telemetry.runs > 0 || telemetry.agentEvents > 0 || telemetry.externalUntracked > 0) {
       console.log(chalk.cyan('\n  Telemetry:'))
       for (const line of formatTelemetrySummary(telemetry)) {
         console.log(chalk.gray(`    ${line}`))
@@ -300,6 +305,12 @@ export async function buildStatusJson(cwd = process.cwd()) {
   const questions = active
     ? await collectQuestions(active.jira_id, cwd).catch(() => ({ open: [], answered: [], consumed: [] }))
     : { open: [], answered: [], consumed: [] }
+  const telemetry = summarizeTelemetry(await readTelemetry(cwd))
+  const timeline = summarizeTimeline(
+    active ? readTimelineSync(cwd, active.jira_id) : [],
+    { externalUntracked: telemetry.externalUntracked }
+  )
+  const runs = summarizeRuns(ticketState?.runs ?? [])
   return {
     project: harness.project?.jira_project ?? null,
     active: active
@@ -316,6 +327,9 @@ export async function buildStatusJson(cwd = process.cwd()) {
     pending: ticketState ? pendingSteps(ticketState) : [],
     closure: ticketState?.gates?.merge ? closurePlan(ticketState.gates.merge) : null,
     metrics,
+    timeline,
+    telemetry,
+    runs,
     questions: {
       open: questions.open,
       answered: questions.answered,

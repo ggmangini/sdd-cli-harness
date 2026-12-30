@@ -7,6 +7,16 @@ import { reapChildren } from '../utils/process.js'
 // `progress/<ticket>/timeline.jsonl` es metadata de ejecución, no estado del
 // ticket. Se commitea con la carpeta del ticket (mergeScope), a diferencia de
 // `.harness/` que es tooling local. Sin prompts, sin outputs, sin secretos.
+// El timeline incluye eventos externos (`agent.*` con `source: external-hook`)
+// registrados por adaptadores en `.harness/telemetry/tools.jsonl`.
+
+const TELEMETRY_FILE = join('.harness', 'telemetry', 'tools.jsonl')
+
+function finiteNumber(value) {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
 
 export function timelinePath(cwd, ticketId) {
   const safe = String(ticketId ?? '').replace(/[^\w.-]+/g, '_')
@@ -14,61 +24,148 @@ export function timelinePath(cwd, ticketId) {
 }
 
 export function normalizeTimelineEvent(event = {}) {
+  const at = event.at ?? event.ts ?? new Date().toISOString()
+  const eventName = String(event.event ?? 'event')
+  const durationMs = finiteNumber(event.durationMs ?? event.duration_ms)
   return {
-    at: event.at ?? new Date().toISOString(),
-    command: String(event.command ?? 'unknown'),
+    at,
+    ts: event.ts ?? at,
+    ticket: event.ticket ? String(event.ticket) : null,
+    command: String(event.command ?? (eventName.startsWith('agent.') ? 'agent' : 'unknown')),
     phase: String(event.phase ?? 'unknown'),
+    role: event.role ? String(event.role) : null,
     agent: event.agent ? String(event.agent) : null,
-    event: String(event.event ?? 'event'),
-    durationMs: Number.isFinite(event.durationMs) ? Number(event.durationMs) : null,
+    session_id: event.session_id ?? event.sessionId ?? null,
+    parent_session_id: event.parent_session_id ?? event.parentSessionId ?? null,
+    run_id: event.run_id ?? null,
+    event: eventName,
+    durationMs,
+    duration_ms: durationMs,
     outcome: String(event.outcome ?? 'unknown'),
+    reason: event.reason ? String(event.reason) : null,
+    source: event.source ? String(event.source) : null,
   }
 }
 
 export async function appendTimelineEvent(cwd, ticketId, event = {}) {
   const id = String(ticketId ?? '').trim()
   if (!id) return null
-  const entry = normalizeTimelineEvent(event)
+  const entry = normalizeTimelineEvent({ ...event, ticket: event.ticket ?? id })
   const file = timelinePath(cwd, id)
   await mkdir(dirname(file), { recursive: true })
   await appendFile(file, JSON.stringify(entry) + '\n', 'utf8')
   return entry
 }
 
-export async function readTimeline(cwd, ticketId, { limit = 500 } = {}) {
+function parseJsonl(raw) {
+  return raw.split('\n')
+    .map(line => line.trim())
+    .filter(Boolean)
+    .map(line => {
+      try { return JSON.parse(line) } catch { return null }
+    })
+    .filter(Boolean)
+}
+
+function externalAgentEventsSync(cwd, ticketId, limit = 500) {
   const id = String(ticketId ?? '').trim()
   if (!id) return []
   try {
-    const raw = await readFile(timelinePath(cwd, id), 'utf8')
-    return raw.split('\n')
-      .map(line => line.trim())
-      .filter(Boolean)
-      .slice(-limit)
-      .map(line => {
-        try { return JSON.parse(line) } catch { return null }
+    return parseJsonl(readFileSync(join(cwd, TELEMETRY_FILE), 'utf8'))
+      .filter(entry => {
+        if (!String(entry?.event ?? '').startsWith('agent.')) return false
+        return entry?.ticket && String(entry.ticket) === id
       })
-      .filter(Boolean)
+      .map(entry => normalizeTimelineEvent({
+        ...entry,
+        at: entry.at ?? entry.ts,
+        ticket: entry.ticket ?? id,
+        command: 'agent',
+        agent: entry.agent ?? entry.role ?? 'agent',
+        durationMs: entry.durationMs ?? entry.duration_ms ?? null,
+      }))
+      .slice(-limit)
   } catch {
     return []
   }
 }
 
+async function externalAgentEvents(cwd, ticketId, limit = 500) {
+  const id = String(ticketId ?? '').trim()
+  if (!id) return []
+  try {
+    const raw = await readFile(join(cwd, TELEMETRY_FILE), 'utf8')
+    return parseJsonl(raw)
+      .filter(entry => {
+        if (!String(entry?.event ?? '').startsWith('agent.')) return false
+        return entry?.ticket && String(entry.ticket) === id
+      })
+      .map(entry => normalizeTimelineEvent({
+        ...entry,
+        at: entry.at ?? entry.ts,
+        ticket: entry.ticket ?? id,
+        command: 'agent',
+        agent: entry.agent ?? entry.role ?? 'agent',
+        durationMs: entry.durationMs ?? entry.duration_ms ?? null,
+      }))
+      .slice(-limit)
+  } catch {
+    return []
+  }
+}
+
+function mergeTimelineEvents(local, external, limit = 500) {
+  const sortKey = event => String(event?.at ?? event?.ts ?? '')
+  return [...local, ...external]
+    .sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
+    .slice(-limit)
+}
+
+export async function readTimeline(cwd, ticketId, { limit = 500 } = {}) {
+  const id = String(ticketId ?? '').trim()
+  if (!id) return []
+  let local = []
+  try {
+    local = parseJsonl(await readFile(timelinePath(cwd, id), 'utf8')).slice(-limit)
+  } catch { local = [] }
+  const external = await externalAgentEvents(cwd, id, limit)
+  if (external.length === 0) return local
+  return mergeTimelineEvents(local, external, limit)
+}
+
 // Puro: agrega eventos sin sumar tiempos solapados entre agentes.
-export function summarizeTimeline(events = []) {
+export function summarizeTimeline(events = [], { externalUntracked = 0 } = {}) {
   const commands = new Map()
   const agents = new Map()
   let firstAt = null
   let lastAt = null
+  const external = {
+    events: 0,
+    continueFailed: 0,
+    errors: 0,
+    untracked: Math.max(0, Number(externalUntracked) || 0),
+  }
   for (const event of events) {
-    if (!event?.at) continue
-    if (!firstAt || event.at < firstAt) firstAt = event.at
-    if (!lastAt || event.at > lastAt) lastAt = event.at
-    const target = event.agent ? agents : commands
-    const key = event.agent ? String(event.agent) : String(event.command ?? 'unknown')
+    const at = event?.at ?? event?.ts
+    if (!at) continue
+    if (!firstAt || at < firstAt) firstAt = at
+    if (!lastAt || at > lastAt) lastAt = at
+    const eventName = String(event.event ?? '')
+    const isAgentEvent = Boolean(event.agent || event.role || eventName.startsWith('agent.'))
+    const target = isAgentEvent ? agents : commands
+    const key = isAgentEvent
+      ? String(event.role ?? event.agent ?? 'agent')
+      : String(event.command ?? 'unknown')
     const current = target.get(key) ?? { runs: 0, durationMs: 0 }
     current.runs++
-    if (Number.isFinite(event.durationMs)) current.durationMs += Number(event.durationMs)
+    const duration = finiteNumber(event.durationMs ?? event.duration_ms)
+    if (duration !== null) current.durationMs += duration
     target.set(key, current)
+    if (eventName === 'agent.continue_failed') external.continueFailed++
+    if (eventName === 'agent.error') external.errors++
+    if (eventName === 'external_untracked') external.untracked++
+    const source = String(event.source ?? '')
+    if (source && !['cli-worker', 'cli-observer'].includes(source)) external.events++
   }
   return {
     events: events.length,
@@ -76,6 +173,7 @@ export function summarizeTimeline(events = []) {
     lastAt,
     commands: Object.fromEntries(commands),
     agents: Object.fromEntries(agents),
+    external,
   }
 }
 
@@ -89,6 +187,19 @@ export function formatTimelineSummary(summary = {}) {
   }
   for (const [name, data] of Object.entries(summary.agents ?? {})) {
     lines.push(`agente ${name}: ${data.runs} ejecución(es), ${data.durationMs} ms`)
+  }
+  const external = summary.external ?? {}
+  if (external.events > 0) {
+    lines.push(`eventos externos (external-hook): ${external.events}`)
+  }
+  if (external.continueFailed > 0) {
+    lines.push(`re-delegaciones por continuación fallida: ${external.continueFailed}`)
+  }
+  if (external.errors > 0) {
+    lines.push(`errores de agente: ${external.errors}`)
+  }
+  if (external.untracked > 0) {
+    lines.push(`subagentes sin lifecycle reportado (external_untracked): ${external.untracked}`)
   }
   return lines
 }
@@ -134,7 +245,7 @@ export function trackCommand(command, ticketId, cwd = process.cwd()) {
   const writeSync = (event) => {
     try {
       mkdirSync(dirname(file), { recursive: true })
-      appendFileSync(file, JSON.stringify(normalizeTimelineEvent(event)) + '\n', 'utf8')
+      appendFileSync(file, JSON.stringify(normalizeTimelineEvent({ ...event, ticket: id })) + '\n', 'utf8')
     } catch { /* la observabilidad nunca rompe el comando */ }
   }
   if (!existsSync(dirname(file))) {
@@ -180,17 +291,11 @@ export function trackCommand(command, ticketId, cwd = process.cwd()) {
 export function readTimelineSync(cwd, ticketId, { limit = 500 } = {}) {
   const id = String(ticketId ?? '').trim()
   if (!id) return []
+  let local = []
   try {
-    return readFileSync(timelinePath(cwd, id), 'utf8')
-      .split('\n')
-      .map(line => line.trim())
-      .filter(Boolean)
-      .slice(-limit)
-      .map(line => {
-        try { return JSON.parse(line) } catch { return null }
-      })
-      .filter(Boolean)
-  } catch {
-    return []
-  }
+    local = parseJsonl(readFileSync(timelinePath(cwd, id), 'utf8')).slice(-limit)
+  } catch { local = [] }
+  const external = externalAgentEventsSync(cwd, id, limit)
+  if (external.length === 0) return local
+  return mergeTimelineEvents(local, external, limit)
 }

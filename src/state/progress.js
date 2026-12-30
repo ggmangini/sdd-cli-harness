@@ -275,7 +275,9 @@ export function classifyTicketArtifact(relPath) {
   // artifact: logs, evidencia, suites, archivos desconocidos. No hay lista
   // negra por extensión (A-27/FLOW-03).
   if (posix.startsWith('specs/')) return 'contract'
-  if (posix === 'qa_matrix.json' || posix === 'arch_diff.md') return 'contract'
+  if (posix === 'qa_matrix.json') return 'contract'
+  // `arch_diff.md` es racional/handoff documental, no contrato de producto:
+  // editar notas obsoletas no debe invalidar review ni entrar en files_modified.
   return 'artifact'
 }
 

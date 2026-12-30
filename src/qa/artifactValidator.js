@@ -12,6 +12,7 @@ import { acceptanceContractIssues, resultContractIssues } from './acceptanceCont
 import { testIsMutating } from './checkEffects.js'
 import { behavioralCoverage } from './behavioralCoverage.js'
 import { isMeasurableStatement } from '../specs/measurable.js'
+import { workPathBoundaryIssue } from '../project/scope.js'
 
 // P-3: `lessons[].evidence` es siempre `string[]`. El mensaje nombra el campo
 // y el tipo esperado para que el agente no lo confunda con un string.
@@ -146,6 +147,10 @@ export function validateSpecs({
   // Modo read-only/spike: SOLO metadata estructurada (state/discovery) o
   // opción explícita. Nunca se infiere por palabras sueltas en el texto.
   readOnly = false,
+  // Frontera opcional: si se pasa ticketId, rechaza paths de otro ticket y
+  // paths de trabajo fuera de source_paths/source_exceptions/docs declarados.
+  boundary = null,
+  ticketId = null,
 } = {}) {
   const errors = []
   const req = String(requirements)
@@ -272,6 +277,25 @@ export function validateSpecs({
   }
   if (OPEN_QUESTION_RE.test(tsk)) {
     errors.push('tasks.md: contiene Open questions sin resolver; complétalas o elimínalas antes de aprobar.')
+  }
+
+  if (ticketId) {
+    const scopeText = [req, des, tsk].join('\n')
+    const candidates = new Set()
+    const pathPatterns = [
+      SOURCE_PATH_RE,
+      /\bprogress\/[A-Za-z0-9._-]+\/[A-Za-z0-9._@%+\-/]+/g,
+      /\bdocs\/[A-Za-z0-9._@%+\-/]+\.(?:md|mdx)\b/g,
+    ]
+    for (const pattern of pathPatterns) {
+      for (const match of scopeText.matchAll(pattern)) candidates.add(match[0])
+    }
+    for (const path of candidates) {
+      const issue = workPathBoundaryIssue(path, { ticketId, boundary })
+      if (issue) {
+        errors.push(`specs: ruta "${path}" fuera de la frontera del ticket: ${issue}.`)
+      }
+    }
   }
 
   return errors

@@ -5,7 +5,7 @@
 // gate `passed` exige evidencia no vacía; `skipped` exige motivo o evidencia.
 // `failed`/`blocked`/`not_run` no son verdes y bloquean el gate/merge.
 
-import { existsSync, statSync } from 'fs'
+import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 
 export const TERMINAL_GATE_STATUSES = ['passed', 'failed', 'skipped', 'not_run', 'blocked']
@@ -18,9 +18,28 @@ function evidenceList(value) {
   return text ? [text] : []
 }
 
-function missingEvidenceFiles(cwd, name, evidence) {
+function textEvidenceState(abs) {
+  try {
+    const buffer = readFileSync(abs)
+    if (buffer.length === 0) return 'empty'
+    if (buffer.includes(0)) return 'binary'
+    let controls = 0
+    for (const byte of buffer) {
+      if (byte < 9 || (byte > 13 && byte < 32)) controls++
+    }
+    if (controls / buffer.length > 0.05) return 'binary'
+    const text = buffer.toString('utf8').replace(/^\uFEFF/, '')
+    if (!text.trim()) return 'empty'
+    return 'text'
+  } catch {
+    return 'unreadable'
+  }
+}
+
+function missingEvidenceFiles(cwd, name, evidence, { summary = '' } = {}) {
   if (!cwd) return []
   const issues = []
+  const hasSummary = Boolean(String(summary ?? '').trim())
   for (const item of evidence) {
     if (/^https?:\/\//i.test(item)) continue
     // Un glob no es un archivo concreto: no se puede verificar con existsSync.
@@ -31,9 +50,15 @@ function missingEvidenceFiles(cwd, name, evidence) {
       issues.push(`${name}: evidence no existe (${item})`)
       continue
     }
-    try {
-      if (statSync(abs).size === 0) issues.push(`${name}: evidence vacío (${item})`)
-    } catch {
+    const state = textEvidenceState(abs)
+    if (state === 'empty') {
+      issues.push(`${name}: evidence vacío (${item})`)
+    } else if (state === 'binary' && !hasSummary) {
+      issues.push(
+        `${name}: evidence binario/no textual sin "summary" (${item}); ` +
+        'agregá summary con el resultado/exit code verificable'
+      )
+    } else if (state === 'unreadable') {
       issues.push(`${name}: evidence ilegible (${item})`)
     }
   }
@@ -47,11 +72,12 @@ export function gateEvidenceIssues(gates = [], { cwd = null } = {}) {
     const status = String(gate?.status ?? '').trim()
     const evidence = evidenceList(gate?.evidence)
     const reason = String(gate?.reason ?? '').trim()
+    const summary = String(gate?.summary ?? '').trim()
 
     if (!String(gate?.run_id ?? '').trim()) {
       issues.push(`${name}: sin run_id (no es evidencia)`)
     }
-    issues.push(...missingEvidenceFiles(cwd, name, evidence))
+    issues.push(...missingEvidenceFiles(cwd, name, evidence, { summary }))
     if (!TERMINAL_GATE_STATUSES.includes(status)) {
       issues.push(`${name}: estado no terminal (${status || 'missing'})`)
       continue
@@ -59,6 +85,14 @@ export function gateEvidenceIssues(gates = [], { cwd = null } = {}) {
     if (status === 'passed' && evidence.length === 0) {
       issues.push(`${name}: passed sin evidence`)
       continue
+    }
+    if (status === 'passed') {
+      const exitCode = gate?.exit_code
+      if (!Number.isInteger(exitCode) || exitCode !== 0) {
+        issues.push(
+          `${name}: passed exige exit_code=0 (recibido: ${exitCode === undefined ? 'missing' : JSON.stringify(exitCode)})`
+        )
+      }
     }
     if (status === 'skipped' && evidence.length === 0 && !reason) {
       issues.push(`${name}: skipped sin reason/evidence`)

@@ -6,8 +6,10 @@ import {
   qaValidationIsCurrent,
   qaValidationPath,
   instrumentSuspectCommands,
+  probeSuspectCommands,
+  probeSuspectNotice,
 } from '../../src/qa/qaValidation.js'
-import { readExecutions } from '../../src/qa/executionLedger.js'
+import { readExecutions, appendExecution } from '../../src/qa/executionLedger.js'
 
 function makeDir() {
   const dir = mkdtempSync(join(tmpdir(), 'harness-qa-validation-'))
@@ -323,6 +325,34 @@ describe('qa-validate --probe', () => {
       expect(result.instrument_suspect).toBe(1)
       expect(result.product_pending).toBe(0)
       expect(result.issues.some(issue => issue.kind === 'instrument_suspect')).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('CLI-9: probeSuspectCommands ignora not_run y probeSuspectNotice no contradice el resultado actual', async () => {
+    const dir = makeDir()
+    try {
+      await appendExecution('P-1', { phase: 'pre-impl', certifiable: false, status: 'failed', command: 'cmd-fail' }, dir)
+      await appendExecution('P-1', { phase: 'pre-impl', certifiable: false, status: 'not_run', command: 'cmd-notrun' }, dir)
+      expect(await probeSuspectCommands('P-1', dir)).toEqual(['cmd-fail'])
+
+      const ok = probeSuspectNotice({
+        commands: ['cmd-fail'],
+        artifact: { check_defects: 0, product_pending: 0 },
+      })
+      expect(ok.tone).toBe('info')
+      expect(ok.text).toContain('no reporta defectos')
+      expect(ok.text).not.toContain('se clasifican según')
+
+      const warn = probeSuspectNotice({
+        commands: ['cmd-fail'],
+        artifact: { check_defects: 1, product_pending: 2 },
+      })
+      expect(warn.tone).toBe('warn')
+      expect(warn.text).toContain('1 check_defect(s)')
+      expect(warn.text).toContain('2 product_pending')
+      expect(probeSuspectNotice({ commands: [], artifact: {} })).toBeNull()
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

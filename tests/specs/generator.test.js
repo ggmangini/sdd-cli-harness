@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { generateSpecs, sectionBody, safeMarkdownExcerpt } from '../../src/specs/generator.js'
-import { validateSpecs } from '../../src/qa/artifactValidator.js'
+import { validateSpecs, validateQaMatrix } from '../../src/qa/artifactValidator.js'
 
 const discoveryMd = `# Discovery: PROJ-1
 
@@ -81,6 +81,82 @@ describe('generador de specs', () => {
     })
     expect(specs.requirements).toContain('R3.1: Si falta email, responde 400 (behavior B1)')
     expect(specs.tasks).toContain('traza: R3.1')
+    expect(validateSpecs(specs)).toEqual([])
+  })
+
+  test('lifecycle: solo behavior active genera R3; diferidos/condicionales/no aplica van aparte y no exigen covers', () => {
+    const structured = {
+      ...discoveryJson,
+      descriptionText: undefined,
+      behavior: [
+        { id: 'B1', statement: 'Si falta email, responde 400', status: 'active' },
+        { id: 'B5', statement: 'La relación existe en menos de 2s', status: 'deferred', reason: 'objeto aún no existe' },
+        { id: 'B6', statement: 'Transición disponible', status: 'conditional', reason: 'depende de DA-020', applies_when: 'cuando exista el objeto' },
+        { id: 'B8', statement: 'Mapa documental actualizado', status: 'out_of_scope', reason: 'inferido por convención, no pedido' },
+      ],
+      tasks: [
+        { title: 'Crear endpoint', files: ['src/foo/bar.js'], requirements: ['B1'] },
+        { title: 'Validar relación diferida', files: ['src/foo/bar.js'], requirements: ['B5'] },
+        { title: 'Validar transición condicional', files: ['src/foo/bar.js'], requirements: ['B6', 'B8'] },
+      ],
+    }
+    const specs = generateSpecs({
+      ticketId: 'PROJ-1',
+      summary: 'Demo',
+      descriptionText: 'THE SYSTEM SHALL crear un endpoint.',
+      discoveryMd,
+      discoveryJson: structured,
+    })
+    expect(specs.requirements).toContain('R3.1: Si falta email, responde 400 (behavior B1)')
+    expect(specs.requirements).not.toContain('R3.2')
+    expect(specs.requirements).not.toContain('R3.3')
+    expect(specs.requirements).toContain('## Requisitos no activos')
+    expect(specs.requirements).toContain('B5 [deferred]')
+    expect(specs.requirements).toContain('B6 [conditional]')
+    expect(specs.requirements).toContain('B8 [no aplica]')
+    expect(specs.requirements).toContain('aplica cuando: cuando exista el objeto')
+    expect(specs.tasks).toContain('traza: R3.1')
+    expect(specs.tasks).toContain('## Tareas no activas (no implementar)')
+    expect(specs.tasks).toContain('No activa (deferred B5)')
+    expect(specs.tasks).not.toMatch(/- \[ \] T\d+: Validar relación diferida/)
+    expect(specs.tasks).not.toContain('traza: deferred')
+    expect(validateSpecs(specs)).toEqual([])
+
+    const matrixErrors = validateQaMatrix({
+      automated_tests: [{
+        name: 'AT-1', artifact: 'src/foo/bar.js', covers: ['R1.1', 'R3.1'], basis: 'requirement',
+        type: 'live-api', result: 'respuesta 400 observable', result_kind: 'response',
+        checks: [{ kind: 'verify', command: 'node -e "process.exit(require(\'fs\').existsSync(\'src/foo/bar.js\') ? 0 : 1)"', read_only: true }],
+      }],
+      manual_tests: [],
+    }, { requirements: specs.requirements, postImplMatrix: true })
+    expect(matrixErrors).toEqual([])
+  })
+
+  test('tasks con owner: solo programador entra al checklist; otros owners van a handoff', () => {
+    const structured = {
+      ...discoveryJson,
+      behavior: [{ id: 'B1', statement: 'Si falta email, responde 400', status: 'active' }],
+      tasks: [
+        { title: 'Implementar endpoint', files: ['src/foo/bar.js'], requirements: ['B1'] },
+        { title: 'Validar matriz QA', owner: 'qa', files: ['progress/PROJ-1/qa_matrix.json'], requirements: ['B1'] },
+        { title: 'Actualizar runbook', owner: 'leader', files: ['docs/runbook.md'], requirements: ['R1'] },
+        { title: 'Ajustar despliegue', owner: 'arquitecto', files: ['docs/architecture.md'], requirements: ['R1'] },
+      ],
+    }
+    const specs = generateSpecs({
+      ticketId: 'PROJ-1',
+      summary: 'Demo',
+      descriptionText: 'THE SYSTEM SHALL crear un endpoint.',
+      discoveryMd,
+      discoveryJson: structured,
+    })
+    expect(specs.tasks).toContain('- [ ] T1: Implementar endpoint')
+    expect(specs.tasks).not.toMatch(/- \[ \] T\d+: Validar matriz QA/)
+    expect(specs.tasks).toContain('## Tareas de otros owners (handoff — no implementar)')
+    expect(specs.tasks).toContain('[owner: qa] Validar matriz QA')
+    expect(specs.tasks).toContain('[owner: leader] Actualizar runbook')
+    expect(specs.tasks).toContain('[owner: arquitecto] Ajustar despliegue')
     expect(validateSpecs(specs)).toEqual([])
   })
 

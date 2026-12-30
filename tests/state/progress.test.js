@@ -7,7 +7,7 @@ describe('syncImplFilesModified (rol contrato/estado)', () => {
   test('clasifica por identidad, no por ruta', () => {
     expect(classifyTicketArtifact('specs/requirements.md')).toBe('contract')
     expect(classifyTicketArtifact('qa_matrix.json')).toBe('contract')
-    expect(classifyTicketArtifact('arch_diff.md')).toBe('contract')
+    expect(classifyTicketArtifact('arch_diff.md')).toBe('artifact')
     expect(classifyTicketArtifact('state.json')).toBe('state')
     expect(classifyTicketArtifact('review.json')).toBe('state')
     expect(classifyTicketArtifact('qa_matrix.md')).toBe('derived')
@@ -33,6 +33,7 @@ describe('syncImplFilesModified (rol contrato/estado)', () => {
       }))
       writeFileSync(join(t, 'specs', 'requirements.md'), '# R\n')
       writeFileSync(join(t, 'qa_matrix.json'), '{}')
+      writeFileSync(join(t, 'arch_diff.md'), '# Arch diff\n')
       writeFileSync(join(t, 'qa_matrix.md'), '# QA\n')
       writeFileSync(join(t, 'state.json'), '{}')
       writeFileSync(join(t, 'discovery.md'), '# D\n')
@@ -49,6 +50,7 @@ describe('syncImplFilesModified (rol contrato/estado)', () => {
         'src/a.js',
       ])
       expect(impl.artifacts).toEqual([
+        'progress/P-1/arch_diff.md',
         'progress/P-1/discovery.md',
         'progress/P-1/evidence/verify-runs.md',
         'progress/P-1/gate2_run1.log',

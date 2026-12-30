@@ -46,6 +46,7 @@ export async function checkDocsGate(featureId, cwd = process.cwd()) {
     .catch(() => null)
   const ticketStateForSpecs = await readTicketState(featureId, cwd).catch(() => null)
   const readOnly = discovery?.read_only === true || ticketStateForSpecs?.discovery?.read_only === true
+  const boundary = await loadProjectBoundary(cwd)
   const errors = validateSpecs({
     requirements,
     design,
@@ -53,6 +54,8 @@ export async function checkDocsGate(featureId, cwd = process.cwd()) {
     enforceMeasurable: feature?.status !== 'done',
     cwd,
     readOnly,
+    boundary,
+    ticketId: featureId,
   })
   if (Array.isArray(discovery?.reuse) && discovery.reuse.length > 0 && !/^##\s+Reuse plan\b/im.test(design)) {
     errors.push('design.md: falta "## Reuse plan" porque discovery declara decisiones de reutilización/refactor.')
@@ -770,6 +773,29 @@ export async function validateAgentOutput(role, featureId, retryCount = 0, cwd =
       return { valid: false, errors, canRetry: true, retryCount }
     }
     return { valid: false, errors, canRetry: false, retryCount }
+  }
+
+  if (role === 'programador' || role === 'implementer') {
+    const gateIssues = gateEvidenceIssues(result.data.gates ?? [], { cwd })
+    if (gateIssues.length > 0) {
+      const errors = [
+        'Gates declarados sin evidencia válida:',
+        ...gateIssues.map(issue => `  - ${issue}`),
+        'Escribí la salida real en un archivo legible o agregá summary con exit_code y re-ejecutá.',
+      ]
+      await recordDefectEntry({
+        kind: 'artifact_invalid',
+        owner: role,
+        description: `Evidencia de gates inválida en ${artifactPath}`,
+        artifact: artifactPath,
+        evidence: errors,
+        next_action: 'Corregir impl.json/gates[] y la evidencia en disco, y re-ejecutar',
+      })
+      if (retryCount < MAX_RETRIES) {
+        return { valid: false, errors, canRetry: true, retryCount }
+      }
+      return { valid: false, errors, canRetry: false, retryCount }
+    }
   }
 
   if (role === 'reviewer') {

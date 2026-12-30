@@ -108,4 +108,54 @@ describe('doc review', () => {
       expect(result.errors.join(' ')).toContain('doc_review')
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
+
+  test('CLI-3: impacts obsoletos se reconcilian y no quedan open colgados', async () => {
+    const dir = makeDir()
+    try {
+      writeJson(dir, 'discovery.json', {
+        feature: 'P-1',
+        doc_impact: {
+          status: 'open',
+          docs: [{ path: 'docs/runbook.md', owner: 'leader', reason: 'nota vieja' }],
+        },
+      })
+      const before = await consolidateDocReview('P-1', { gate: 'tests' }, dir, harness)
+      expect(before.review.status).toBe('pending')
+      expect(before.review.impacts.some(impact => impact.status === 'open')).toBe(true)
+
+      // El owner actualizó el doc y discovery ahora declara updated: el impact
+      // viejo debe desaparecer del conjunto vigente.
+      writeJson(dir, 'discovery.json', {
+        feature: 'P-1',
+        doc_impact: { status: 'updated', docs: [{ path: 'docs/runbook.md', owner: 'leader', reason: 'doc actualizado' }] },
+      })
+      const after = await consolidateDocReview('P-1', { gate: 'tests' }, dir, harness)
+      expect(after.review.status).toBe('complete')
+      expect(after.review.impacts.filter(impact => impact.status === 'open')).toEqual([])
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  test('PR-10: finding de higiene/informational no abre doc_review', async () => {
+    const dir = makeDir()
+    try {
+      writeJson(dir, 'review.json', {
+        feature: 'P-1', approved: true,
+        findings: [
+          {
+            severity: 'risk', object: 'docs', impact: 'informational',
+            description: 'nota vieja en qa_matrix.md', evidence: 'progress/P-1/qa_matrix.json',
+          },
+          {
+            severity: 'risk', object: 'tooling', impact: 'informational',
+            description: 'arch_diff con nota superada', evidence: 'progress/P-1/arch_diff.md',
+          },
+        ],
+      })
+      const result = await evaluateDocReview('P-1', {
+        gate: 'tests', mode: 'required', final: true, cwd: dir, harness,
+      })
+      expect(result.pending).toBe(false)
+      expect(result.errors).toEqual([])
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
 })

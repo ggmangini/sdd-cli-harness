@@ -54,6 +54,92 @@ export async function evaluateContracts(featureId, cwd = process.cwd(), {
   }
 }
 
+// Traduce el estado pendiente de evaluateContracts a bloqueos accionables para
+// el checkpoint (causa real, paths/owner/acción y opciones; no siempre
+// "core_review" cuando el bloqueo es documental).
+export function pendingContractBlockers(result = {}) {
+  const blockers = []
+  if (result?.pending?.doc) {
+    const impacts = (result.doc?.review?.impacts ?? []).filter(item => item?.status === 'open')
+    const details = []
+    for (const impact of impacts) {
+      const docs = Array.isArray(impact.docs) ? impact.docs : []
+      if (docs.length === 0) {
+        details.push({
+          role: impact.role ?? null,
+          status: impact.status,
+          reason: impact.reason ?? 'impacto documental abierto',
+        })
+      }
+      for (const doc of docs) {
+        details.push({
+          role: impact.role ?? null,
+          path: doc?.path ?? null,
+          owner: doc?.owner ?? null,
+          reason: doc?.reason ?? null,
+          evidence: doc?.evidence ?? null,
+        })
+      }
+    }
+    if (details.length === 0) {
+      for (const error of result.doc?.errors ?? []) details.push({ reason: String(error) })
+    }
+    blockers.push({
+      kind: 'doc_review',
+      decision: 'doc_review',
+      summary: `doc_review pendiente: ${Math.max(impacts.length, details.length, result.doc?.errors?.length ?? 0)} impacto/error(es) documental(es) abierto(s).`,
+      details,
+      options: [
+        'Corregir el/los doc(s) y registrar la resolución/cierre del impacto',
+        'Re-ejecutar Gate 2 cuando doc_review quede complete',
+      ],
+    })
+  }
+  if (result?.pending?.core) {
+    const conflicts = Array.isArray(result.core?.review?.conflicts)
+      ? result.core.review.conflicts
+      : []
+    const candidates = (Array.isArray(result.core?.review?.candidates)
+      ? result.core.review.candidates
+      : []).filter(candidate => {
+        const status = String(candidate?.status ?? 'proposed')
+        const action = String(candidate?.action ?? 'undecided')
+        return status === 'proposed' || action === 'undecided'
+      })
+    const details = []
+    for (const conflict of conflicts) {
+      details.push({
+        capability: conflict?.capability ?? conflict?.id ?? null,
+        positions: conflict?.positions ?? null,
+        reason: 'conflicto entre roles sobre candidato de core',
+      })
+    }
+    for (const candidate of candidates) {
+      details.push({
+        capability: candidate?.capability ?? candidate?.id ?? null,
+        status: candidate?.status ?? 'proposed',
+        action: candidate?.action ?? 'undecided',
+        reason: candidate?.reason ?? 'candidato sin decisión final',
+      })
+    }
+    if (details.length === 0) {
+      for (const error of result.core?.errors ?? []) details.push({ reason: String(error) })
+    }
+    blockers.push({
+      kind: 'core_review',
+      decision: 'core_review',
+      summary: `core_review pendiente: ${Math.max(conflicts.length, candidates.length, details.length, result.core?.errors?.length ?? 0)} conflicto/candidato(s) sin resolver.`,
+      details,
+      options: [
+        'Resolver la posición/acción del candidato en el artefacto fuente',
+        'Registrar waiver si no aplica',
+        'Re-ejecutar el gate',
+      ],
+    })
+  }
+  return blockers
+}
+
 export function contractReviewDigest(review = {}, kind = 'core') {
   // Solo lo que afecta el veredicto contractual (CLI-05). Metadata como
   // `promotion_decision` (que se decide al mergear), timestamps o ciclos no

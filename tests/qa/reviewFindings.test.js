@@ -55,4 +55,14 @@ describe('review findings severity', () => {
     }
     expect(blockingFindings(review)).toHaveLength(1)
   })
+
+  test('PR-10: finding object=docs se conserva normalizado y no bloquea producto por defecto', () => {
+    const finding = normalizeFinding({
+      severity: 'blocking', object: 'docs', description: 'falta actualizar runbook', evidence: 'docs/runbook.md',
+    })
+    expect(finding.object).toBe('docs')
+    expect(finding.impact).toBe('conditions_interpretation')
+    expect(formatFinding(finding)).toContain('{docs}')
+    expect(blockingFindings({ findings: [finding] })).toHaveLength(0)
+  })
 })

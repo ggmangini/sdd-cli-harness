@@ -5,7 +5,12 @@ import { join } from 'path'
 import * as jira from './client.js'
 import { removeTestCase, readList, writeList } from '../state/featureList.js'
 import { setGate, readTicketState } from '../state/ticketState.js'
-import { matrixTestHashes, matrixCriteriaHash, matrixExecutionHash } from '../qa/matrixDelta.js'
+import {
+  matrixTestHashes,
+  matrixCriteriaHash,
+  matrixExecutionHash,
+  MATRIX_CONTRACT_VERSION,
+} from '../qa/matrixDelta.js'
 import { TC_CATEGORY_LABELS } from './labels.js'
 import {
   normalizeTCName,
@@ -57,11 +62,10 @@ function canonicalChecks(test) {
   return single ? [single] : []
 }
 
-function canonicalTest(test, category) {
-  return {
+function canonicalTest(test, category, { legacy = false } = {}) {
+  const out = {
     category,
     name: String(test?.name ?? ''),
-    description: String(test?.description ?? ''),
     steps: String(test?.steps ?? ''),
     expected: String(test?.expected ?? ''),
     granularity: [...(test?.granularity ?? [])].map(String).sort(),
@@ -73,17 +77,19 @@ function canonicalTest(test, category) {
     check: String(test?.check ?? ''),
     checks: canonicalChecks(test),
   }
+  if (legacy) out.description = String(test?.description ?? '')
+  return out
 }
 
 // Huella de la matriz aprobada. Incluye check porque el humano aprueba también
 // los comandos que Gate 2 ejecutará con sus privilegios.
-export function matrixHash(qaMatrix = {}) {
+export function matrixHash(qaMatrix = {}, { legacy = false } = {}) {
   const canonical = {
     automated: (qaMatrix.automated_tests ?? [])
-      .map(test => canonicalTest(test, 'automated'))
+      .map(test => canonicalTest(test, 'automated', { legacy }))
       .sort((a, b) => a.name.localeCompare(b.name)),
     manual: (qaMatrix.manual_tests ?? [])
-      .map(test => canonicalTest(test, 'manual'))
+      .map(test => canonicalTest(test, 'manual', { legacy }))
       .sort((a, b) => a.name.localeCompare(b.name)),
     n8n: (qaMatrix.n8n_workflows ?? [])
       .map(w => stable({
@@ -308,6 +314,7 @@ export async function readMatrixApproval(featureId, cwd = process.cwd()) {
 export async function writeMatrixApproval(featureId, qaMatrix, cwd = process.cwd(), extra = {}) {
   const data = {
     feature: featureId,
+    hash_version: MATRIX_CONTRACT_VERSION,
     hash: matrixHash(qaMatrix),
     criteria_hash: matrixCriteriaHash(qaMatrix),
     execution_hash: matrixExecutionHash(qaMatrix),
@@ -370,6 +377,36 @@ export async function resolveMatrixApproval(featureId, qaMatrix, cwd = process.c
   if (approval && approval.hash === currentHash) {
     return { status: 'valid', approval, currentHash, currentCriteriaHash, currentExecutionHash, healed: false }
   }
+  // Compatibilidad v1: approvals anteriores a la separación de anotaciones
+  // (description) siguen vigentes si su hash legacy coincide. No se reabren
+  // tickets/reviews cerrados por el upgrade.
+  if (approval && approval.hash_version !== MATRIX_CONTRACT_VERSION) {
+    const legacyHash = matrixHash(qaMatrix, { legacy: true })
+    const legacyCriteriaHash = matrixCriteriaHash(qaMatrix, { legacy: true })
+    if (approval.hash === legacyHash) {
+      return {
+        status: 'valid',
+        approval,
+        currentHash: legacyHash,
+        currentCriteriaHash: legacyCriteriaHash,
+        currentExecutionHash,
+        legacy: true,
+        healed: false,
+      }
+    }
+    if (approval?.criteria_hash && approval.criteria_hash === legacyCriteriaHash &&
+      approval.execution_hash !== currentExecutionHash) {
+      return {
+        status: 'execution_changed',
+        approval,
+        currentHash: legacyHash,
+        currentCriteriaHash: legacyCriteriaHash,
+        currentExecutionHash,
+        legacy: true,
+        healed: false,
+      }
+    }
+  }
   if (approval?.criteria_hash && approval.criteria_hash === currentCriteriaHash &&
     approval.execution_hash !== currentExecutionHash) {
     return {
@@ -391,7 +428,7 @@ export async function resolveMatrixApproval(featureId, qaMatrix, cwd = process.c
     recorded = state?.gates?.qa?.matrix_hash ?? null
   } catch { /* sin estado legible: se reporta como faltante */ }
 
-  if (recorded && recorded === currentHash) {
+  if (recorded && (recorded === currentHash || recorded === matrixHash(qaMatrix, { legacy: true }))) {
     const healed = await writeMatrixApproval(featureId, qaMatrix, cwd, { healed: true })
     return { status: 'valid', approval: healed, currentHash, healed: true }
   }

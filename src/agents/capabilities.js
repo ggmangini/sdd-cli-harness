@@ -15,7 +15,10 @@ export const ROLE_CAPABILITIES = Object.freeze({
   arquitecto: ['read_source', 'write_architecture', 'graphify_context', 'write_core_artifact', 'mcp_read'],
   implementer: ['read_source', 'write_source', 'run_checks', 'run_build', 'graphify_context', 'write_core_artifact', 'mcp_read'],
   programador: ['read_source', 'write_source', 'run_checks', 'run_build', 'db_query', 'graphify_context', 'write_core_artifact', 'mcp_read'],
-  qa: ['read_source', 'write_matrix', 'run_checks', 'graphify_context', 'write_core_artifact', 'mcp_read'],
+  // QA puede usar MCP read-only para verificar metadata/estado y MCP write en
+  // tests mutantes (sandbox/test + cleanup); el server igual debe tener
+  // `allow_write: true` y el proyecto puede revocarla con `deny: ['mcp_write']`.
+  qa: ['read_source', 'write_matrix', 'run_checks', 'graphify_context', 'write_core_artifact', 'mcp_read', 'mcp_write'],
   reviewer: ['read_source', 'write_review', 'read_execution', 'verify_review', 'graphify_context', 'mcp_read'],
 })
 
@@ -79,8 +82,10 @@ export const CAPABILITY_DEFS = Object.freeze({
     fallback: 'project-policy',
   },
   // Broker MCP genérico: solo lectura por defecto (el CLI bloquea tools que no
-  // estén en read_only_tools). El modo write es una capability separada y no
-  // se otorga por default a ningún rol.
+  // estén en read_only_tools). `mcp_write` es una capability separada: QA la
+  // trae para ejecutar tests MCP mutantes/ejecución en sandbox; el resto de
+  // roles la recibe solo por grant explícito del proyecto. Aun así el broker
+  // exige `allow_write: true` y tools clasificadas write.
   mcp_read: {
     tools: ['Bash'],
     opencode: {

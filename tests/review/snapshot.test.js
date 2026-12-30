@@ -65,6 +65,25 @@ describe('review snapshot', () => {
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
+  test('CLI-4: cambiar solo notas de arch_diff.md no invalida el review (scope v2)', async () => {
+    const dir = makeDir()
+    try {
+      const arch = join(dir, 'progress', 'P-1', 'arch_diff.md')
+      writeFileSync(arch, '# Arch Diff\nnota vieja\n')
+      writeFileSync(join(dir, 'progress', 'P-1', 'impl.json'), JSON.stringify({
+        feature: 'P-1', files_modified: ['src/a.js', 'progress/P-1/arch_diff.md'], tests_run: [],
+      }))
+      const snapshot = await writeReviewSnapshot('P-1', dir)
+      expect(snapshot.review_scope_version).toBe(2)
+      writeFileSync(join(dir, 'progress', 'P-1', 'review.json'), JSON.stringify({
+        feature: 'P-1', approved: true, findings: [],
+      }))
+      expect(await reviewIsCurrent('P-1', dir)).toBe(true)
+      writeFileSync(arch, '# Arch Diff\nnota actualizada de higiene\n')
+      expect(await reviewIsCurrent('P-1', dir)).toBe(true)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
   test('CLI-2: cambiar un archivo de producto como playwright.config.ts sí invalida el review', async () => {
     const dir = makeDir()
     try {

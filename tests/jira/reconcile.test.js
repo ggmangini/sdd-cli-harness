@@ -120,6 +120,14 @@ describe('matrixHash', () => {
     }
     expect(matrixHash(changed)).not.toBe(matrixHash(matrix))
   })
+
+  test('CLI-4: cambiar solo description no cambia matrixHash', () => {
+    const same = {
+      ...matrix,
+      automated_tests: [{ ...matrix.automated_tests[0], description: 'nota de higiene actualizada' }],
+    }
+    expect(matrixHash(same)).toBe(matrixHash(matrix))
+  })
 })
 
 describe('matriz aprobada', () => {

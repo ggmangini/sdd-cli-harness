@@ -3,7 +3,7 @@ import { runProcess } from '../utils/process.js'
 import fsExtra from 'fs-extra'
 const { readFile } = fsExtra
 import { join } from 'path'
-import { appendTimelineEvent } from '../runtime/ticketTimeline.js'
+import { appendAgentEvent, agentOutcomeFromRun, phaseForRole } from '../runtime/agentEvents.js'
 import { registerRun, finishRun, acquireWriterLease, releaseWriterLease, newRunId } from '../runtime/supervisor.js'
 import { acquireProjectLease, releaseProjectLease } from '../runtime/projectLease.js'
 
@@ -106,7 +106,7 @@ export function spawnAgentCommand(runner, prompt, cwd = process.cwd(), timeoutMs
 // Retorna { spawned }. Con { allowSpawn: false } (modo --no-wait: solo
 // preparar y salir) o anidado o sin runner, no hace nada. Con `expectFiles`,
 // si nada falta (re-run) ni siquiera spawnea.
-export async function maybeSpawnAgent({ cwd = process.cwd(), timeoutMs = 30 * 60 * 1000, idleTimeoutMs = null, allowSpawn = true, expectFiles = null, ticketId = null } = {}) {
+export async function maybeSpawnAgent({ cwd = process.cwd(), timeoutMs = 30 * 60 * 1000, idleTimeoutMs = null, allowSpawn = true, expectFiles = null, ticketId = null, role = null, phase = null } = {}) {
   if (!allowSpawn) return { spawned: false, reason: 'no-wait' }
   if ((process.env[NO_SPAWN_ENV] ?? '').toString() === '1') {
     return { spawned: false, reason: 'disabled' }
@@ -144,18 +144,15 @@ export async function maybeSpawnAgent({ cwd = process.cwd(), timeoutMs = 30 * 60
   if (!prompt.trim()) return { spawned: false, reason: 'empty-handoff' }
   console.log(chalk.cyan(`  ▶ Agente (${sel.runner}): ejecutando tarea de progress/current.md...`))
   const watchdog = harness?.runtime?.watchdog ?? {}
-  await appendTimelineEvent(cwd, ticketId, {
-    command: 'agent',
-    phase: 'agent',
-    agent: sel.runner,
-    event: 'agent.start',
-    outcome: 'running',
-  }).catch(() => {})
   // El agente escribe archivos del ticket: debe entrar por el mismo lease que
   // el CLI que lo lanzó. Si el padre no tiene lease, se adquiere uno propio.
   const inheritedOwner = process.env.HARNESS_WRITER_OWNER
   const owner = inheritedOwner || `agent:${process.pid}`
   const runId = newRunId(sel.runner)
+  const sessionId = runId
+  const parentSessionId = process.env.HARNESS_SESSION_ID ?? null
+  const eventRole = role ?? sel.runner
+  const eventPhase = phase ?? phaseForRole(role) ?? 'agent'
   const ttlMs = Math.max(60 * 60 * 1000, Number(timeoutMs) + 5 * 60 * 1000)
   let lease = null
   let projectLease = null
@@ -197,13 +194,23 @@ export async function maybeSpawnAgent({ cwd = process.cwd(), timeoutMs = 30 * 60
   const tracked = ticketId
     ? await registerRun(ticketId, {
         runId,
-        role: sel.runner,
+        role: eventRole,
         command: `agent:${sel.runner}`,
         owner,
         pid: process.pid,
-        session_id: process.env.HARNESS_SESSION_ID ?? null,
+        session_id: sessionId,
+        parent_session_id: parentSessionId,
       }, cwd).catch(() => null)
     : null
+  await appendAgentEvent(cwd, ticketId, {
+    role: eventRole,
+    phase: eventPhase,
+    session_id: sessionId,
+    parent_session_id: parentSessionId,
+    event: 'agent.start',
+    outcome: 'running',
+    source: 'cli-worker',
+  })
   let res
   try {
     res = await spawnAgentCommand(sel.runner, prompt, cwd, timeoutMs, {
@@ -214,12 +221,22 @@ export async function maybeSpawnAgent({ cwd = process.cwd(), timeoutMs = 30 * 60
   } catch (err) {
     res = { code: 1, output: err?.message ?? String(err), duration_ms: null }
   }
+  const { outcome, reason } = agentOutcomeFromRun(res)
+  const runStatus = outcome === 'ok'
+    ? 'completed'
+    : outcome === 'timeout'
+      ? 'timeout'
+      : outcome === 'blocked'
+        ? 'blocked'
+        : 'failed'
   if (tracked?.run?.run_id) {
     await finishRun(ticketId, tracked.run.run_id, {
-      status: res.code === 0 ? 'completed' : (res.code === 124 ? 'timeout' : 'failed'),
+      status: runStatus,
       exitCode: res.code,
       durationMs: res.duration_ms,
       evidence: [String(res.output ?? '').slice(-1000)].filter(Boolean),
+      outcome,
+      reason,
     }, cwd).catch(() => {})
   }
   if (ticketId && !inheritedOwner && lease?.acquired) {
@@ -228,13 +245,16 @@ export async function maybeSpawnAgent({ cwd = process.cwd(), timeoutMs = 30 * 60
   if (projectLease?.acquired) {
     await releaseProjectLease({ owner }, cwd).catch(() => {})
   }
-  await appendTimelineEvent(cwd, ticketId, {
-    command: 'agent',
-    phase: 'agent',
-    agent: sel.runner,
-    event: 'agent.end',
+  await appendAgentEvent(cwd, ticketId, {
+    role: eventRole,
+    phase: eventPhase,
+    session_id: sessionId,
+    parent_session_id: parentSessionId,
+    event: outcome === 'ok' ? 'agent.end' : 'agent.error',
+    outcome,
+    reason,
     durationMs: res.duration_ms ?? null,
-    outcome: res.code === 0 ? 'ok' : `exit_${res.code}`,
+    source: 'cli-worker',
   }).catch(() => {})
   if (res.code !== 0) {
     console.log(chalk.yellow(`  ⚠ Agente (${sel.runner}) terminó en código ${res.code} — sigo a la espera de sus archivos`))

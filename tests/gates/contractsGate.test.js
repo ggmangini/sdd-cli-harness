@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { buildContractsSeal, verifyContractsSeal } from '../../src/gates/contractsGate.js'
+import { buildContractsSeal, verifyContractsSeal, pendingContractBlockers } from '../../src/gates/contractsGate.js'
 import { updateTicketState, setGate } from '../../src/state/ticketState.js'
 import { appendDefect } from '../../src/state/defects.js'
 
@@ -90,5 +90,38 @@ describe('sello de contratos de Gate 2', () => {
       expect(changed.ok).toBe(false)
       expect(changed.errors.join(' ')).toContain('core_review')
     } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  test('CLI-3: pendingContractBlockers expone causa, paths/owner y opciones (doc_review y core_review)', () => {
+    const blockers = pendingContractBlockers({
+      pending: { doc: true, core: true },
+      doc: {
+        errors: [],
+        review: {
+          status: 'pending',
+          impacts: [{
+            role: 'discovery', status: 'open',
+            docs: [{ path: 'docs/runbook.md', owner: 'leader', reason: 'desactualizado', evidence: 'docs/x' }],
+          }],
+        },
+      },
+      core: {
+        errors: [],
+        review: {
+          status: 'pending',
+          conflicts: [{ capability: 'x', positions: [{ role: 'arquitecto', action: 'update' }] }],
+          candidates: [],
+        },
+      },
+    })
+    expect(blockers.map(blocker => blocker.kind)).toEqual(['doc_review', 'core_review'])
+    expect(blockers[0].decision).toBe('doc_review')
+    expect(blockers[0].summary).toContain('doc_review pendiente')
+    expect(blockers[0].details[0]).toMatchObject({
+      path: 'docs/runbook.md', owner: 'leader', reason: 'desactualizado',
+    })
+    expect(blockers[0].options.length).toBeGreaterThan(0)
+    expect(blockers[1].decision).toBe('core_review')
+    expect(blockers[1].details[0].capability).toBe('x')
   })
 })

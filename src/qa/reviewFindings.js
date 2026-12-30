@@ -5,7 +5,7 @@
 // propio reviewer". `impact` decide si bloquea el veredicto; un límite de
 // proceso no debe bloquear el producto por el solo hecho de ser `blocking`.
 export const FINDING_SEVERITIES = ['blocking', 'risk']
-export const FINDING_OBJECTS = ['product', 'process', 'contract', 'tooling']
+export const FINDING_OBJECTS = ['product', 'process', 'contract', 'tooling', 'docs']
 export const FINDING_IMPACTS = ['blocks_verdict', 'conditions_interpretation', 'informational']
 
 function normalizeObject(value) {

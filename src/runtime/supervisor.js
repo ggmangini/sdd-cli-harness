@@ -19,10 +19,13 @@ export async function registerRun(ticket, input = {}, cwd = process.cwd()) {
     role: input.role ?? null,
     owner: input.owner ?? null,
     session_id: input.session_id ?? null,
+    parent_session_id: input.parent_session_id ?? null,
     command: input.command ?? null,
     pid: input.pid ?? null,
     parent_pid: input.parent_pid ?? process.ppid ?? null,
     status: 'running',
+    outcome: null,
+    reason: null,
     started_at: nowIso(),
     finished_at: null,
     exit_code: null,
@@ -41,13 +44,20 @@ export async function finishRun(ticket, runId, {
   exitCode = null,
   durationMs = null,
   evidence = [],
+  outcome = null,
+  reason = null,
 } = {}, cwd = process.cwd()) {
+  const derivedOutcome = outcome ?? (
+    status === 'completed' ? 'ok' : status === 'timeout' ? 'timeout' : status === 'failed' ? 'failed' : null
+  )
   const state = await mutateTicketState(ticket, current => ({
     ...current,
     runs: (current.runs ?? []).map(run => run.run_id === runId
       ? {
         ...run,
         status,
+        outcome: derivedOutcome,
+        reason: reason ?? null,
         exit_code: exitCode,
         duration_ms: Number.isFinite(Number(durationMs)) ? Number(durationMs) : null,
         evidence: Array.isArray(evidence) ? evidence : [evidence].filter(Boolean),

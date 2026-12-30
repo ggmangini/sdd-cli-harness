@@ -2,7 +2,7 @@ import chalk from 'chalk'
 import fsExtra from 'fs-extra'
 const { pathExists } = fsExtra
 import { join } from 'path'
-import { appendTimelineEvent } from '../runtime/ticketTimeline.js'
+import { appendAgentEvent, phaseForRole } from '../runtime/agentEvents.js'
 
 export const POLL_MS = 10_000
 
@@ -54,15 +54,16 @@ export function ticketIdFromPaths(paths = []) {
   return null
 }
 
-async function recordAgentSpan(cwd, ticketId, agentName, { event, durationMs = null, outcome }) {
+async function recordAgentSpan(cwd, ticketId, agentName, { event, durationMs = null, outcome, reason = null }) {
   if (!ticketId) return
-  await appendTimelineEvent(cwd, ticketId, {
-    command: 'agent',
-    phase: 'agent',
-    agent: agentName,
+  await appendAgentEvent(cwd, ticketId, {
+    role: agentName,
+    phase: phaseForRole(agentName) ?? 'agent',
     event,
     durationMs,
     outcome,
+    reason,
+    source: 'cli-observer',
   }).catch(() => {})
 }
 
@@ -82,17 +83,22 @@ export async function waitForAgentFilesLoop(paths, cwd, timeoutMs, agentName, { 
   const observe = !workerSpawned && Boolean(ticketId)
   const startedAt = Date.now()
   let outcome = 'timeout'
+  let reason = null
   if (observe) await recordAgentSpan(cwd, ticketId, agentName, { event: 'agent.start', outcome: 'running' })
   try {
     if (!process.stdin.isTTY && !workerSpawned) {
       console.log(chalk.yellow(`  ○ Sin worker en background: no retengo el proceso — implementa y re-corre el comando\n`))
       outcome = 'no_worker'
+      reason = 'no_worker'
       return false
     }
     if (!process.stdin.isTTY) {
       const ok = await waitForAgentFiles(paths, cwd, timeoutMs, agentName)
       outcome = ok ? 'ok' : 'timeout'
-      if (!ok) console.log(chalk.yellow(`  ○ Headless sin respuesta tras el budget — re-corre el comando\n`))
+      if (!ok) {
+        reason = 'timeout'
+        console.log(chalk.yellow(`  ○ Headless sin respuesta tras el budget — re-corre el comando\n`))
+      }
       return ok
     }
     for (;;) {
@@ -111,6 +117,7 @@ export async function waitForAgentFilesLoop(paths, cwd, timeoutMs, agentName, { 
       }])
       if (!again) {
         outcome = 'cancelled'
+        reason = 'cancelled'
         return false
       }
     }
@@ -120,6 +127,7 @@ export async function waitForAgentFilesLoop(paths, cwd, timeoutMs, agentName, { 
         event: 'agent.end',
         durationMs: Date.now() - startedAt,
         outcome,
+        reason,
       })
     }
   }

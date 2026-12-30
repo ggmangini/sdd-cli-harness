@@ -1,4 +1,4 @@
-import { matrixTestHashes, matrixDelta, formatMatrixDelta, approvalIntegrityIssues } from '../../src/qa/matrixDelta.js'
+import { matrixTestHashes, matrixCriteriaHash, matrixDelta, formatMatrixDelta, approvalIntegrityIssues } from '../../src/qa/matrixDelta.js'
 
 const base = {
   automated_tests: [
@@ -54,5 +54,28 @@ describe('matrix delta', () => {
 
     // Aprobación legacy sin hashes por test: no se inventa un veredicto.
     expect(approvalIntegrityIssues({ hash: 'x' }, base)).toEqual([])
+  })
+
+  test('CLI-4: description es anotación (no cambia criterios); expected/covers sí son criterios', () => {
+    const m = {
+      automated_tests: [{
+        name: 'AT-1', artifact: 'src/a.js', description: 'nota vieja',
+        expected: 'el registro queda persistido', result: 'ok', result_kind: 'state',
+        covers: ['R1.1'], check: 'node -e "0"',
+      }],
+      manual_tests: [],
+    }
+    const same = {
+      ...m,
+      automated_tests: [{ ...m.automated_tests[0], description: 'nota nueva' }],
+    }
+    expect(matrixCriteriaHash(same)).toBe(matrixCriteriaHash(m))
+    expect(matrixTestHashes(same)).toEqual(matrixTestHashes(m))
+
+    const criteriaChanged = {
+      ...m,
+      automated_tests: [{ ...m.automated_tests[0], expected: 'otro resultado' }],
+    }
+    expect(matrixCriteriaHash(criteriaChanged)).not.toBe(matrixCriteriaHash(m))
   })
 })

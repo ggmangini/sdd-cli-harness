@@ -28,6 +28,11 @@ function qaCoverageContract(qaMatrix = {}) {
   return tests
 }
 
+// Versión del contrato de scope de review. v2 excluye `arch_diff.md` (handoff
+// documental) del hash de producto; v1 legacy lo incluía si estaba en
+// files_modified. Se conserva fallback legacy para no reabrir reviews vigentes.
+export const REVIEW_SCOPE_VERSION = 2
+
 export function sha256(value) {
   return createHash('sha256').update(value).digest('hex')
 }
@@ -60,7 +65,7 @@ function implContract(impl) {
   return implProductContract(impl)
 }
 
-export async function reviewScopeEntries(featureId, cwd = process.cwd(), { impl = undefined } = {}) {
+export async function reviewScopeEntries(featureId, cwd = process.cwd(), { impl = undefined, legacy = false } = {}) {
   let implObj = impl
   if (implObj === undefined) {
     try {
@@ -84,11 +89,19 @@ export async function reviewScopeEntries(featureId, cwd = process.cwd(), { impl 
 
   const files = Array.isArray(implObj?.files_modified) ? implObj.files_modified : []
   // qa_matrix.json tiene hash especializado (coverage): cambiar solo checks o
-  // instrumento no debe invalidar el review del código.
+  // instrumento no debe invalidar el review del código. arch_diff.md es
+  // handoff/bookkeeping documental (v2): no entra al hash de producto.
   const specialized = new Set([`progress/${featureId}/qa_matrix.json`])
+  if (!legacy) specialized.add(`progress/${featureId}/arch_diff.md`)
   for (const raw of [...files].map(normalized).filter(Boolean).sort()) {
     if (specialized.has(raw)) continue
     entries.set(raw, await pathHash(cwd, raw))
+  }
+  if (legacy) {
+    const archRel = `progress/${featureId}/arch_diff.md`
+    if (!entries.has(archRel) && await pathExists(join(cwd, archRel))) {
+      entries.set(archRel, await pathHash(cwd, archRel))
+    }
   }
 
   // Los docs declarados en doc_impact/doc_review NO forman parte del scope de

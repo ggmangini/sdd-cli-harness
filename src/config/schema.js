@@ -469,7 +469,13 @@ const BehaviorItemSchema = z.union([
     description: z.string().optional(),
     requirements: z.array(z.string()).default([]),
     verification: z.string().optional(),
-    // Todo requisito medible debe citar de dónde sale y cuándo se midió.
+    // Lifecycle del comportamiento: solo `active` se convierte en R3.{n}
+    // verificable. Los no activos se listan aparte y no exigen cobertura QA.
+    // Ausente = active (compatibilidad con discovery legacy).
+    status: z.enum(['active', 'deferred', 'conditional', 'out_of_scope']).optional(),
+    reason: z.string().optional(),
+    applies_when: z.string().optional(),
+    // Todo requisito activo medible debe citar de dónde sale y cuándo se midió.
     source: z.string().optional(),
     measured_at: z.string().optional(),
   }).passthrough(),
@@ -800,6 +806,9 @@ export const GateRunSchema = z.object({
   run_id:     z.string().nullable().optional(),
   target:     z.string().nullable().optional(),
   evidence:   z.union([z.string(), z.array(z.string())]).optional(),
+  // Resultado breve verificable: obligatorio cuando la evidencia es binaria/no
+  // textual o se resume en vez de exponer toda la salida.
+  summary:    z.string().optional(),
   reason:     z.string().optional(),
 })
 

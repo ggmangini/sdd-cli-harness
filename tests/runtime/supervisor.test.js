@@ -134,14 +134,19 @@ describe('supervisor de agentes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-supervisor-'))
     try {
       await ensureTicketState('P-5', { cwd: dir })
-      const { run } = await registerRun('P-5', { role: 'qa', pid: 999 }, dir)
+      const { run } = await registerRun('P-5', {
+        role: 'qa', pid: 999, session_id: 'child-1', parent_session_id: 'parent-1',
+      }, dir)
       await finishRun('P-5', run.run_id, {
-        status: 'completed', exitCode: 0, durationMs: 1234, evidence: ['ok'],
+        status: 'timeout', exitCode: 124, durationMs: 1234, evidence: ['lento'],
+        outcome: 'timeout', reason: 'tool_timeout',
       }, dir)
       const state = await readTicketState('P-5', dir)
       const finished = state.runs.find(item => item.run_id === run.run_id)
       expect(finished).toMatchObject({
-        status: 'completed', exit_code: 0, duration_ms: 1234, evidence: ['ok'], pid: 999,
+        status: 'timeout', exit_code: 124, duration_ms: 1234, evidence: ['lento'], pid: 999,
+        session_id: 'child-1', parent_session_id: 'parent-1',
+        outcome: 'timeout', reason: 'tool_timeout',
       })
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })

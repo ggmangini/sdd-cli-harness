@@ -162,16 +162,46 @@ async function recordProbeExecutions({ featureId, result, gateRunId, cwd, enviro
 }
 
 // Comandos que fallaron en un probe read-only. Gate 2 los trata como
-// instrumento, no como producto, sin leer un archivo nuevo.
+// instrumento, no como producto, sin leer un archivo nuevo. Un `not_run` de
+// precondición no es un fallo de instrumento por sí solo: queda fuera.
 export async function probeSuspectCommands(featureId, cwd = process.cwd()) {
   const entries = await readExecutions(featureId, cwd).catch(() => [])
   const commands = new Set()
   for (const entry of entries) {
     if (entry.phase !== 'pre-impl' || entry.certifiable === true) continue
-    if (!['failed', 'check_defect', 'not_run'].includes(entry.status)) continue
+    if (!['failed', 'check_defect'].includes(entry.status)) continue
     if (entry.command) commands.add(entry.command)
   }
   return [...commands]
+}
+
+// Mensaje de Gate 2 sobre probes pre-impl: no debe prometer un check_defect
+// que el resultado actual desmiente. Puro y testeable.
+export function probeSuspectNotice({ commands = [], artifact = null } = {}) {
+  const count = Array.isArray(commands) ? commands.length : 0
+  if (count === 0) return null
+  if (!artifact) {
+    return {
+      tone: 'info',
+      text: `${count} check(s) con fallo histórico en probes pre-impl; no hay qa_validation actual para este gate.`,
+    }
+  }
+  const defects = Number(artifact.check_defects ?? 0)
+  const pending = Number(artifact.product_pending ?? 0)
+  if (defects > 0 || pending > 0) {
+    return {
+      tone: 'warn',
+      text:
+        `${count} check(s) con fallo en probes pre-impl; si fallan en este gate se clasifican según el resultado ` +
+        `actual (instrumento vs producto). Resultado actual: ${defects} check_defect(s), ${pending} product_pending.`,
+    }
+  }
+  return {
+    tone: 'info',
+    text:
+      `${count} check(s) con fallo histórico en probes pre-impl; la validación actual no reporta defectos ` +
+      '(check_defects=0, product_pending=0).',
+  }
 }
 
 // Cantidad de checks con evidencia de probe. Gate 1 la usa para avisar que

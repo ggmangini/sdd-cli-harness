@@ -115,9 +115,29 @@ function behaviorMeasuredAt(item) {
   return String(item.measured_at ?? '').trim()
 }
 
+const BEHAVIOR_STATUSES = new Set(['active', 'deferred', 'conditional', 'out_of_scope'])
+const INACTIVE_BEHAVIOR_STATUSES = new Set(['deferred', 'conditional', 'out_of_scope'])
+
+function behaviorStatus(item) {
+  if (!item || typeof item !== 'object') return 'active'
+  const raw = String(item.status ?? 'active').trim().toLowerCase()
+  return BEHAVIOR_STATUSES.has(raw) ? raw : 'active'
+}
+
+function behaviorReason(item) {
+  if (!item || typeof item !== 'object') return ''
+  return String(item.reason ?? '').trim()
+}
+
+function behaviorAppliesWhen(item) {
+  if (!item || typeof item !== 'object') return ''
+  return String(item.applies_when ?? '').trim()
+}
+
 function behaviorIsTraceable(item) {
   const statement = behaviorStatement(item)
   if (!statement) return false
+  if (behaviorStatus(item) !== 'active') return true
   if (!isMeasurableStatement(statement)) return true
   return Boolean(behaviorSource(item)) && Boolean(behaviorMeasuredAt(item))
 }
@@ -160,11 +180,30 @@ function buildRequirementContext({ descriptionText, discoveryJson, archSignalsAp
   const behaviorMap = new Map()
   const r3 = []
   const openBehaviors = []
+  const inactiveBehaviors = []
+  const inactiveByOriginal = new Map()
   asList(discoveryJson?.behavior).forEach((item, index) => {
     const statement = behaviorStatement(item)
     const original = behaviorOriginalId(item)
+    const status = behaviorStatus(item)
     if (!statement) {
       if (original) behaviorMap.set(original, 'open question')
+      return
+    }
+    if (status !== 'active') {
+      const entry = {
+        original,
+        index,
+        statement,
+        status,
+        reason: behaviorReason(item),
+        appliesWhen: behaviorAppliesWhen(item),
+      }
+      if (original) {
+        behaviorMap.set(original, status)
+        inactiveByOriginal.set(original, entry)
+      }
+      inactiveBehaviors.push(entry)
       return
     }
     if (!behaviorIsTraceable(item)) {
@@ -194,7 +233,10 @@ function buildRequirementContext({ descriptionText, discoveryJson, archSignalsAp
     ...r3.map(item => item.id),
   ])
 
-  return { ears, r1, r2, r3, openBehaviors, behaviorMap, ids }
+  return {
+    ears, r1, r2, r3, openBehaviors, inactiveBehaviors, inactiveByOriginal,
+    behaviorMap, ids,
+  }
 }
 
 // ─── requirements.md ──────────────────────────────────────────────────────────
@@ -251,6 +293,19 @@ function buildRequirements({ ticketId, summary, descriptionText, discoveryMd, di
   } else if (declaredBehaviors.length === 0) {
     lines.push(`## R3 — Comportamiento, campos y contratos (discovery)`, ``)
     lines.push(`- Open question: discovery.json no trae fields, functions, contracts, behavior ni requirements. [generated]`, ``)
+  }
+
+  if (context.inactiveBehaviors.length > 0) {
+    lines.push(`## Requisitos no activos (no verificables)`, ``)
+    for (const item of context.inactiveBehaviors) {
+      const label = item.original || `behavior-${item.index + 1}`
+      const statusLabel = item.status === 'out_of_scope' ? 'no aplica' : item.status
+      const details = [`status: ${item.status}`]
+      if (item.reason) details.push(`motivo: ${item.reason}`)
+      if (item.appliesWhen) details.push(`aplica cuando: ${item.appliesWhen}`)
+      lines.push(`- ${label} [${statusLabel}]: ${item.statement} — ${details.join('; ')}`)
+    }
+    lines.push(``)
   }
 
   // Solo ticket + discovery: citar todo docs/architecture.md mete ruido (todas las DA)
@@ -412,10 +467,17 @@ function pathExistsForTask(cwd, file) {
 
 const CREATE_VERB_RE = /\b(crear|crea|nuevo|nueva|new|generar|generate|a[ñn]adir|agregar|add)\b/i
 
+function taskOwner(task) {
+  if (!task || typeof task !== 'object' || Array.isArray(task)) return 'programador'
+  return String(task.owner ?? 'programador').trim().toLowerCase() || 'programador'
+}
+
 function buildTasks({ ticketId, discoveryJson, context, cwd = null }) {
   const lines = [`# Tasks: ${ticketId}`, ``, `## Checklist de implementación`, ``]
   const tasks = asList(discoveryJson?.tasks)
   const createdPaths = new Set()
+  const inactiveTaskLines = []
+  const otherOwnerTaskLines = []
   let n = 0
 
   if (tasks.length === 0) {
@@ -424,6 +486,7 @@ function buildTasks({ ticketId, discoveryJson, context, cwd = null }) {
     for (const task of tasks) {
       let title = textOf(task)
       if (!title) continue
+      const owner = taskOwner(task)
       const taskFiles = asList(task?.files).map(String).filter(Boolean)
       const newFiles = cwd
         ? taskFiles.filter(file => !pathExistsForTask(cwd, file) && !createdPaths.has(file))
@@ -434,14 +497,48 @@ function buildTasks({ ticketId, discoveryJson, context, cwd = null }) {
       if (newFiles.length > 0) newFiles.forEach(file => createdPaths.add(file))
       const files = taskFiles.map(f => `\`${f}\``).join(', ')
       const rawRequirements = asList(task?.requirements).map(String)
-      const requirements = [...new Set(rawRequirements.map(ref => {
+      const activeRefs = []
+      const inactiveRefs = []
+      for (const ref of rawRequirements) {
         const mapped = context.behaviorMap.get(ref) ?? ref
-        if (mapped === 'open question') return 'open question'
-        return requirementResolves(context.ids, mapped) ? mapped : 'open question'
-      }))].join(', ') || 'open question'
+        if (INACTIVE_BEHAVIOR_STATUSES.has(String(mapped))) {
+          const entry = context.inactiveByOriginal.get(ref)
+          inactiveRefs.push(`${entry?.status ?? mapped} ${ref}`)
+          continue
+        }
+        if (mapped === 'open question') {
+          activeRefs.push('open question')
+          continue
+        }
+        activeRefs.push(requirementResolves(context.ids, mapped) ? mapped : 'open question')
+      }
+      if (activeRefs.length === 0 && inactiveRefs.length > 0) {
+        inactiveTaskLines.push(
+          `- No activa (${inactiveRefs.join(', ')}): ${title}${files ? ` — ${files}` : ''}`
+        )
+        continue
+      }
+      const requirements = [...new Set(activeRefs.length > 0 ? activeRefs : ['open question'])].join(', ')
+      if (owner !== 'programador') {
+        otherOwnerTaskLines.push(
+          `- [owner: ${owner}] ${title}${files ? ` — ${files}` : ''} (traza: ${requirements})`
+        )
+        continue
+      }
       const generated = requirements.includes('open question')
       lines.push(`- [ ] T${++n}: ${title}${files ? ` — ${files}` : ''} (traza: ${requirements})${generated ? ' [generated]' : ''}`)
     }
+    lines.push(``)
+  }
+
+  if (otherOwnerTaskLines.length > 0) {
+    lines.push(`## Tareas de otros owners (handoff — no implementar)`, ``)
+    for (const line of otherOwnerTaskLines) lines.push(line)
+    lines.push(``)
+  }
+  if (inactiveTaskLines.length > 0) {
+    lines.push(`## Tareas no activas (no implementar)`, ``)
+    for (const line of inactiveTaskLines) lines.push(line)
     lines.push(``)
   }
 

@@ -175,7 +175,7 @@ function mergeArgs(ticketId, options) {
 // corta con un solo budget: repite ciclos como los gates.
 async function waitForAgent(paths, cwd, timeoutMs, agentName, ticketId = null) {
   const { maybeSpawnAgent } = await import('../agents/runner.js')
-  const spawnRes = await maybeSpawnAgent({ cwd, timeoutMs, expectFiles: paths, ticketId })
+  const spawnRes = await maybeSpawnAgent({ cwd, timeoutMs, expectFiles: paths, ticketId, role: agentName })
   // El loop decide solo (TTY/worker/budget): aquí solo hint + resultado.
   const { waitForAgentFilesLoop } = await import('../gates/agentWait.js')
   if (!await waitForAgentFilesLoop(paths, cwd, timeoutMs, agentName, { workerSpawned: spawnRes.spawned })) {

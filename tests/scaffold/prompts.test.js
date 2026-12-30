@@ -501,6 +501,8 @@ describe('leader prompt and session recipes', () => {
     expect(qa).toMatch(/impl\.json[\s\S]*solo para saber qué implementó/)
     expect(qa).toContain('playwright.config.ts')
     expect(qa).toContain('testMatch')
+    expect(qa).toContain('harness mcp exec')
+    expect(qa).toContain('mcp_write')
 
     // Recetas: matriz post-impl, TCs en Gate 2, testMatch y snapshot.
     const commands = getSessionCommands()
@@ -518,5 +520,78 @@ describe('leader prompt and session recipes', () => {
     expect(run).not.toContain('Crea los TCs al aprobar la matriz (Gate 1)')
     expect(commands['harness-core-template']).toContain('Contexto de origen')
     expect(commands['harness-core-template']).toContain('--applies-to')
+  })
+
+  test('Fase 1: lifecycle de behavior en discovery y cobertura QA solo de requisitos activos', () => {
+    const roles = getAgentRoles()
+    const discovery = roles.discovery.prompt
+    expect(discovery).toContain('status')
+    expect(discovery).toContain('deferred | conditional | out_of_scope')
+    expect(discovery).toContain('applies_when')
+    expect(discovery).toMatch(/no deben generar tests de ausencia\/diferido/i)
+    const qa = roles.qa.prompt
+    expect(qa).toContain('Requisitos activos vs no activos')
+    expect(qa).toMatch(/deferred[\s\S]*conditional[\s\S]*out_of_scope/)
+    expect(qa).toMatch(/no[\s\S]*tests de ausencia\/diferido/i)
+  })
+
+  test('Fase 2: ownership de tasks y boundary en discovery/programador', () => {
+    const roles = getAgentRoles()
+    const discovery = roles.discovery.prompt
+    expect(discovery).toContain('Ownership y boundary de tasks')
+    expect(discovery).toContain('"owner": "programador"')
+    expect(discovery).toContain('programador | qa | arquitecto | spec_author | reviewer | leader | human')
+    expect(discovery).toMatch(/nunca[\s\S]*progress\/<otro-ticket>\/\.\.\./)
+    expect(discovery).toContain('source_exceptions')
+    const prog = roles.programador.prompt
+    expect(prog).toContain('Task ownership y paths ajenos')
+    expect(prog).toContain('handoff')
+    expect(prog).toContain('progress/<otro-ticket>')
+    expect(prog).toContain('source_exceptions')
+    expect(roles.implementer.prompt).toContain('Task ownership')
+  })
+
+  test('Fase 3: programador documenta exit_code, summary y evidencia legible de gates', () => {
+    const prog = getAgentRoles().programador.prompt
+    expect(prog).toContain('`exit_code`')
+    expect(prog).toContain('`summary`')
+    expect(prog).toContain('passed')
+    expect(prog).toMatch(/binaria o no textual/i)
+    expect(prog).toContain('archivo no vacío y legible')
+  })
+
+  test('Fases 4-6: umbral de preguntas, frontera docs, batch y reconciliación de prompts', () => {
+    const roles = getAgentRoles()
+    const discovery = roles.discovery.prompt
+    expect(discovery).toContain('Umbral de preguntas (PR-2)')
+    expect(discovery).toContain('OQ evasiva')
+    expect(discovery).toContain('Procesos batch/migraciones (PR-8)')
+
+    const qa = roles.qa.prompt
+    expect(qa).toContain('Frontera QA/documentación (PR-5)')
+    expect(qa).toContain('Cierre y reconciliación de handoffs (PR-6)')
+    expect(qa).toMatch(/no crees checks de QA que validen prosa inferida/i)
+
+    const reviewer = roles.reviewer.prompt
+    expect(reviewer).toContain('Higiene de bookkeeping vs impacto documental (PR-10)')
+    expect(reviewer).toContain('object: "tooling"')
+    expect(reviewer).toContain('object: "docs"')
+
+    const leader = roles.leader.prompt
+    expect(leader).toContain('Cambio de requisito a mitad de implementación')
+    expect(leader).toContain('antes de avanzar Gate 1/Gate 2')
+
+    expect(roles.programador.prompt).toContain('Procesos batch/migraciones (PR-8)')
+    expect(roles.spec_author.prompt).toContain('Procesos batch/migraciones (PR-8)')
+  })
+
+  test('Fase 8: leader no reintenta sesión hija rota y valida delegación por archivos/salida', () => {
+    const leader = getAgentRoles().leader.prompt
+    expect(leader).toContain('Fallo de subagente (CLI-7/CLI-8)')
+    expect(leader).toContain('agent.continue_failed')
+    expect(leader).toMatch(/no reintentes la misma sesión rota/i)
+    expect(leader).toMatch(/sesión nueva con el contexto mínimo/i)
+    expect(leader).toMatch(/no por el simple retorno de la herramienta/i)
+    expect(leader).toMatch(/no avances ni lo des por hecho/i)
   })
 })

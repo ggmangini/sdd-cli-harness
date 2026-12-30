@@ -15,11 +15,14 @@ function stable(value) {
   return value
 }
 
-function canonicalTest(test, category) {
-  return {
+// v2: `description`/notas son anotaciones humanas y no cambian el contrato de
+// aprobación/review. v1 legacy incluía description para compatibilidad.
+export const MATRIX_CONTRACT_VERSION = 2
+
+function canonicalTest(test, category, { legacy = false } = {}) {
+  const out = {
     category,
     name: String(test?.name ?? ''),
-    description: String(test?.description ?? ''),
     steps: String(test?.steps ?? ''),
     expected: String(test?.expected ?? ''),
     result: String(test?.result ?? ''),
@@ -37,17 +40,18 @@ function canonicalTest(test, category) {
       .filter(Boolean)
       .sort(),
   }
+  if (legacy) out.description = String(test?.description ?? '')
+  return out
 }
 
 function keyOf(category, test) {
   return `${category}:${String(test?.name ?? '')}`
 }
 
-function canonicalCriteria(test, category) {
-  return {
+function canonicalCriteria(test, category, { legacy = false } = {}) {
+  const out = {
     category,
     name: String(test?.name ?? ''),
-    description: String(test?.description ?? ''),
     expected: String(test?.expected ?? ''),
     result: String(test?.result ?? ''),
     result_kind: String(test?.result_kind ?? ''),
@@ -55,11 +59,19 @@ function canonicalCriteria(test, category) {
     covers: (Array.isArray(test?.covers) ? test.covers : String(test?.covers ?? '').split(/[,\s]+/))
       .map(String).filter(Boolean).sort(),
     artifact: String(test?.artifact ?? ''),
+    basis: String(test?.basis ?? ''),
+    type: String(test?.type ?? ''),
+    static_reason: String(test?.static_reason ?? ''),
+    source: Array.isArray(test?.source)
+      ? test.source.map(String).sort()
+      : String(test?.source ?? ''),
     ui: test?.ui === true,
     granularity: [...(test?.granularity ?? [])].map(String).sort(),
     scope: String(test?.scope ?? 'ticket'),
     kind: String(test?.kind ?? 'invariant'),
   }
+  if (legacy) out.description = String(test?.description ?? '')
+  return out
 }
 
 function canonicalExecution(test) {
@@ -88,21 +100,21 @@ function canonicalExecution(test) {
   }
 }
 
-function hashPair(qaMatrix, canonical) {
+function hashPair(qaMatrix, canonical, options = {}) {
   const entries = [
     ...(qaMatrix?.automated_tests ?? []).map(test => ({ test, category: 'automated' })),
     ...(qaMatrix?.manual_tests ?? []).map(test => ({ test, category: 'manual' })),
   ]
   return entries
     .map(({ test, category }) => `${category}:${String(test?.name ?? '')}:${createHash('sha256')
-      .update(JSON.stringify(stable(canonical(test, category))))
+      .update(JSON.stringify(stable(canonical(test, category, options))))
       .digest('hex')}`)
     .sort()
     .join('|')
 }
 
-export function matrixCriteriaHash(qaMatrix = {}) {
-  return createHash('sha256').update(hashPair(qaMatrix, canonicalCriteria)).digest('hex')
+export function matrixCriteriaHash(qaMatrix = {}, { legacy = false } = {}) {
+  return createHash('sha256').update(hashPair(qaMatrix, canonicalCriteria, { legacy })).digest('hex')
 }
 
 export function matrixExecutionHash(qaMatrix = {}) {
@@ -111,7 +123,7 @@ export function matrixExecutionHash(qaMatrix = {}) {
     .digest('hex')
 }
 
-export function matrixTestHashes(qaMatrix = {}) {
+export function matrixTestHashes(qaMatrix = {}, { legacy = false } = {}) {
   const entries = [
     ...(qaMatrix.automated_tests ?? []).map(test => ({ test, category: 'automated' })),
     ...(qaMatrix.manual_tests ?? []).map(test => ({ test, category: 'manual' })),
@@ -119,7 +131,7 @@ export function matrixTestHashes(qaMatrix = {}) {
   return Object.fromEntries(entries.map(({ test, category }) => [
     keyOf(category, test),
     createHash('sha256')
-      .update(JSON.stringify(stable(canonicalTest(test, category))))
+      .update(JSON.stringify(stable(canonicalTest(test, category, { legacy }))))
       .digest('hex')
       .slice(0, 16),
   ]))
@@ -149,14 +161,25 @@ export function formatMatrixDelta(delta = {}) {
 export function approvalIntegrityIssues(approval = {}, qaMatrix = {}) {
   const approved = approval?.tests
   if (!approved || typeof approved !== 'object' || Array.isArray(approved)) return []
-  const current = matrixTestHashes(qaMatrix)
-  const issues = []
-  for (const [key, hash] of Object.entries(current)) {
-    if (!(key in approved)) issues.push(`sin aprobación: ${key}`)
-    else if (approved[key] !== hash) issues.push(`modificado sin aprobación: ${key}`)
+  const compare = (current) => {
+    const issues = []
+    for (const [key, hash] of Object.entries(current)) {
+      if (!(key in approved)) issues.push(`sin aprobación: ${key}`)
+      else if (approved[key] !== hash) issues.push(`modificado sin aprobación: ${key}`)
+    }
+    for (const key of Object.keys(approved)) {
+      if (!(key in current)) issues.push(`retirado sin confirmar: ${key}`)
+    }
+    return issues
   }
-  for (const key of Object.keys(approved)) {
-    if (!(key in current)) issues.push(`retirado sin confirmar: ${key}`)
+  const current = matrixTestHashes(qaMatrix)
+  const issues = compare(current)
+  if (issues.length === 0) return []
+  // Aprobaciones v1 (sin hash_version) pueden venir con hashes legacy que
+  // incluían description. Probar ambos antes de declarar cambios.
+  if (approval?.hash_version !== MATRIX_CONTRACT_VERSION) {
+    const legacy = compare(matrixTestHashes(qaMatrix, { legacy: true }))
+    if (legacy.length === 0) return []
   }
   return issues
 }

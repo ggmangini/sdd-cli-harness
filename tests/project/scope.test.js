@@ -10,6 +10,7 @@ import {
   isSourcePath,
   loadProjectBoundary,
   pathMatches,
+  workPathBoundaryIssue,
 } from '../../src/project/scope.js'
 
 function makeDir(config = null) {
@@ -149,5 +150,24 @@ describe('project scope', () => {
     expect(isImpactCandidate('progress/P-1/impl.json', boundary)).toBe(false)
     expect(isImpactCandidate('node_modules/x.js', boundary)).toBe(false)
     expect(isImpactCandidate('.harness/agents/prompts/qa.md', boundary)).toBe(false)
+  })
+
+  test('CLI-6: workPathBoundaryIssue rechaza otro ticket y fuera de source_paths; permite docs contractuales', async () => {
+    const dir = makeDir({
+      project: {
+        source_paths: ['src/'],
+        doc_contracts: { 'docs/runbook.md': { readers: ['leader'], maintainer: 'leader' } },
+      },
+    })
+    try {
+      const boundary = await loadProjectBoundary(dir)
+      expect(workPathBoundaryIssue('src/a.js', { ticketId: 'P-1', boundary })).toBe(null)
+      expect(workPathBoundaryIssue('progress/P-1/qa_matrix.json', { ticketId: 'P-1', boundary })).toBe(null)
+      expect(workPathBoundaryIssue('docs/runbook.md', { ticketId: 'P-1', boundary })).toBe(null)
+      expect(workPathBoundaryIssue('progress/OTRO-1/checks/x.cjs', { ticketId: 'P-1', boundary }))
+        .toMatch(/otro ticket/)
+      expect(workPathBoundaryIssue('db/migrate.sql', { ticketId: 'P-1', boundary }))
+        .toMatch(/fuera de source_paths/)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })

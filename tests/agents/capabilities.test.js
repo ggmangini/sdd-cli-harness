@@ -114,23 +114,33 @@ describe('capabilities por rol', () => {
     }
   })
 
-  test('MCP: mcp_read da broker read-only a roles técnicos con Bash y mcp_write no es default', () => {
+  test('MCP: mcp_read da broker read-only a roles técnicos y QA además tiene mcp_write', () => {
     for (const role of ['discovery', 'spec_author', 'arquitecto', 'implementer', 'programador', 'qa', 'reviewer']) {
       expect(capabilitiesForRole(role)).toContain('mcp_read')
       const bash = opencodePermissionsForRole(role).bash
       expect(bash['harness mcp list*']).toBe('allow')
       expect(bash['harness mcp tools*']).toBe('allow')
       expect(bash['harness mcp call*']).toBe('allow')
-      expect(bash['harness mcp exec*']).toBeUndefined()
-      expect(capabilitiesForRole(role)).not.toContain('mcp_write')
+      if (role === 'qa') {
+        expect(capabilitiesForRole(role)).toContain('mcp_write')
+        expect(bash['harness mcp exec*']).toBe('allow')
+      } else {
+        expect(bash['harness mcp exec*']).toBeUndefined()
+        expect(capabilitiesForRole(role)).not.toContain('mcp_write')
+      }
     }
     // leader no tiene MCP directo: delega la verificación.
     expect(capabilitiesForRole('leader')).not.toContain('mcp_read')
-    // Un proyecto puede grant-ear mcp_write vía config (capability conocida).
+    // Un proyecto puede grant-ear mcp_write vía config (capability conocida)
+    // y revocársela a QA con deny.
     const granted = opencodePermissionsForRole('programador', [], {
       agents: { capabilities: { programador: { grant: ['mcp_write'], deny: [] } } },
     })
     expect(granted.bash['harness mcp exec*']).toBe('allow')
+    const revokedQa = opencodePermissionsForRole('qa', [], {
+      agents: { capabilities: { qa: { grant: [], deny: ['mcp_write'] } } },
+    })
+    expect(revokedQa.bash['harness mcp exec*']).toBeUndefined()
   })
 
   test('P-1: arquitecto tiene core_template (write_core_artifact) + mcp_read y solo comandos harness listados', () => {

@@ -161,8 +161,37 @@ export async function loadProjectBoundary(cwd = process.cwd()) {
       ...TOOLING_GENERATED_PATHS,
       ...(manifest?.paths ?? []),
     ]),
+    // Docs con contrato declarado (base + project.doc_contracts). Permite que
+    // una task de documentación sea válida aunque docs/ no esté en source_paths.
+    docPaths: uniqueNormalized([
+      'docs/architecture.md',
+      'docs/conventions.md',
+      'docs/specs.md',
+      'docs/verification.md',
+      'docs/lecciones.md',
+      'docs/lessons.md',
+      ...Object.keys(project.doc_contracts ?? {}),
+    ]),
     explicitSource: configuredSource,
   }
+}
+
+// Validación temprana de un path declarado como trabajo (task/spec/matriz):
+// rechaza paths de OTRO ticket y paths fuera de la frontera declarada. No
+// bloquea docs con contrato declarado; eso lo valida el gate documental.
+export function workPathBoundaryIssue(path, { ticketId = null, boundary = null, allowedDocPaths = null } = {}) {
+  const norm = normalizeProjectPath(path)
+  if (!norm) return 'path vacío'
+  if (isDraftTicketFile(norm)) return 'draft temporal de fail (no es trabajo)'
+  if (norm.startsWith('progress/')) {
+    if (ticketId && isTicketArtifact(norm, ticketId)) return null
+    return 'pertenece a otro ticket o a estado local (progress/<otro-ticket>/...)'
+  }
+  const docPaths = allowedDocPaths ?? boundary?.docPaths ?? []
+  if (docPaths.some(pattern => pathMatches(norm, pattern))) return null
+  const classification = classifyPath(norm, { ticketId, boundary })
+  if (isCommitableCategory(classification.category)) return null
+  return classification.reason || 'fuera de project.source_paths/source_exceptions'
 }
 
 export function isSourceException(path, boundary) {

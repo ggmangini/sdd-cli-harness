@@ -173,4 +173,25 @@ describe('review scope', () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test('CLI-4: arch_diff.md no entra al scope v2; cambio en sus notas no invalida review', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-review-scope-arch-'))
+    try {
+      mkdirSync(join(dir, 'progress', 'P-1'), { recursive: true })
+      const arch = join(dir, 'progress', 'P-1', 'arch_diff.md')
+      writeFileSync(arch, '# Arch\nnota 1\n', 'utf8')
+      const options = { impl: { files_modified: ['progress/P-1/arch_diff.md'] } }
+
+      const before = await reviewScopeEntries('P-1', dir, options)
+      expect(before.map(entry => entry.path)).not.toContain('progress/P-1/arch_diff.md')
+      writeFileSync(arch, '# Arch\nnota 2\n', 'utf8')
+      const after = await reviewScopeEntries('P-1', dir, options)
+      expect(after).toEqual(before)
+
+      const legacyBefore = await reviewScopeEntries('P-1', dir, { ...options, legacy: true })
+      expect(legacyBefore.map(entry => entry.path)).toContain('progress/P-1/arch_diff.md')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

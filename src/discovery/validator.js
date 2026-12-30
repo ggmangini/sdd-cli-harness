@@ -6,6 +6,8 @@ import { detectTaskType } from '../jira/labels.js'
 import { isMeasurableStatement } from '../specs/measurable.js'
 import { validateReuseAssessment } from '../qa/reuseContract.js'
 import { validateHealthcheckSpec } from '../qa/probeSpec.js'
+import { ROLE_NAMES } from '../config/schema.js'
+import { loadProjectBoundary, workPathBoundaryIssue } from '../project/scope.js'
 
 // ─── Required sections by type ────────────────────────────────────────────────
 
@@ -178,6 +180,7 @@ export async function validateDiscovery(ticketId, ticket, hasChildren, cwd = pro
       // un objeto debe traer id + statement/description.
       if (Array.isArray(json.behavior)) {
         const seen = new Set()
+        const behaviorStatuses = new Set(['active', 'deferred', 'conditional', 'out_of_scope'])
         json.behavior.forEach((item, index) => {
           if (typeof item === 'string') return
           if (!item || typeof item !== 'object') {
@@ -186,11 +189,31 @@ export async function validateDiscovery(ticketId, ticket, hasChildren, cwd = pro
           }
           const id = String(item.id ?? '').trim()
           const statement = String(item.statement ?? item.description ?? '').trim()
+          const rawStatus = String(item.status ?? 'active').trim().toLowerCase()
+          const status = behaviorStatuses.has(rawStatus) ? rawStatus : null
           if (!id) errors.push(`Discovery JSON behavior[${index}] no declara "id"`)
           else if (seen.has(id)) errors.push(`Discovery JSON behavior id duplicado: ${id}`)
           else seen.add(id)
           if (!statement) errors.push(`Discovery JSON behavior[${index}] (${id || 'sin id'}) no declara "statement"`)
-          if (statement && isMeasurableStatement(statement)) {
+          if (!status) {
+            errors.push(
+              `Discovery JSON behavior[${index}] (${id || 'sin id'}) tiene status inválido ` +
+              `"${rawStatus}". Válidos: active | deferred | conditional | out_of_scope.`
+            )
+          }
+          if (status && status !== 'active') {
+            if (!String(item.reason ?? '').trim()) {
+              errors.push(
+                `Discovery JSON behavior[${index}] (${id || 'sin id'}) con status=${status} debe declarar "reason".`
+              )
+            }
+            if (status === 'conditional' && !String(item.applies_when ?? '').trim()) {
+              errors.push(
+                `Discovery JSON behavior[${index}] (${id || 'sin id'}) con status=conditional debe declarar "applies_when".`
+              )
+            }
+          }
+          if (statement && (!status || status === 'active') && isMeasurableStatement(statement)) {
             const source = String(item.source ?? '').trim()
             const measuredAt = String(item.measured_at ?? '').trim()
             if (!source || !measuredAt) {
@@ -202,6 +225,42 @@ export async function validateDiscovery(ticketId, ticket, hasChildren, cwd = pro
               errors.push(`Discovery JSON behavior[${index}] measured_at debe ser YYYY-MM-DD`)
             }
           }
+        })
+      }
+      // tasks[].owner + paths: el owner por defecto es programador; las tareas
+      // de otro rol existen pero no se mezclan con la checklist de implementación.
+      // Un path de otro ticket o fuera de la frontera se rechaza en discovery.
+      if (Array.isArray(json.tasks)) {
+        const boundary = await loadProjectBoundary(cwd)
+        const allowedOwners = new Set([...ROLE_NAMES, 'human'])
+        json.tasks.forEach((task, index) => {
+          if (typeof task === 'string') return
+          if (!task || typeof task !== 'object' || Array.isArray(task)) {
+            errors.push(`Discovery JSON tasks[${index}] debe ser string u objeto`)
+            return
+          }
+          const owner = String(task.owner ?? 'programador').trim().toLowerCase()
+          if (!allowedOwners.has(owner)) {
+            errors.push(
+              `Discovery JSON tasks[${index}] owner inválido "${task.owner}". ` +
+              `Válidos: ${[...allowedOwners].join(' | ')}.`
+            )
+          }
+          if (task.files === undefined) return
+          if (!Array.isArray(task.files)) {
+            errors.push(`Discovery JSON tasks[${index}].files debe ser un array de paths`)
+            return
+          }
+          task.files.forEach((file, fileIndex) => {
+            const path = String(file ?? '').trim()
+            if (!path) return
+            const issue = workPathBoundaryIssue(path, { ticketId, boundary })
+            if (issue) {
+              errors.push(
+                `Discovery JSON tasks[${index}].files[${fileIndex}] "${path}" fuera de la frontera del ticket: ${issue}.`
+              )
+            }
+          })
         })
       }
       errors.push(...validateReuseAssessment(json))

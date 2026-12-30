@@ -6,7 +6,9 @@ import {
   writeMatrixApproval,
   qaApprovalPath,
   resolveMatrixApproval,
+  matrixHash,
 } from '../../src/jira/reconcile.js'
+import { matrixCriteriaHash, matrixExecutionHash, matrixTestHashes } from '../../src/qa/matrixDelta.js'
 import { readTicketState } from '../../src/state/ticketState.js'
 
 const qa = {
@@ -129,6 +131,26 @@ describe('resolveMatrixApproval: valida / cambió / no hay registro', () => {
       const r = await resolveMatrixApproval('P-1', qa, dir)
       expect(r.status).toBe('missing')
       expect(r.recorded).toBe(null)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  test('CLI-4: approval legacy v1 sigue vigente si coincide su hash legacy', async () => {
+    const dir = makeDir()
+    try {
+      const legacy = {
+        feature: 'P-1',
+        hash: matrixHash(qa, { legacy: true }),
+        criteria_hash: matrixCriteriaHash(qa, { legacy: true }),
+        execution_hash: matrixExecutionHash(qa),
+        tests: matrixTestHashes(qa, { legacy: true }),
+        approved_at: new Date().toISOString(),
+        approved_by: 'old',
+        counts: { automated: 1, manual: 0 },
+      }
+      writeFileSync(qaApprovalPath('P-1', dir), JSON.stringify(legacy, null, 2), 'utf8')
+      const r = await resolveMatrixApproval('P-1', qa, dir)
+      expect(r.status).toBe('valid')
+      expect(r.legacy).toBe(true)
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })

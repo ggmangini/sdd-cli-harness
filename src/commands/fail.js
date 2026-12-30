@@ -703,7 +703,7 @@ export async function failCommand(testCaseId = null, options = {}) {
   // morir por timeout del runner — fases rápidas encadenadas por re-runs.
   // Decisión automática, cero marcadores y cero config.
   const { maybeSpawnAgent: spawnFix } = await import('../agents/runner.js')
-  const spawnRes = await spawnFix({ cwd, timeoutMs: WAIT_MS })
+  const spawnRes = await spawnFix({ cwd, timeoutMs: WAIT_MS, role: 'programador', phase: 'implementation' })
   const fastPhases = !interactive && !spawnRes.spawned
 
   // Manual vs automático: el humano re-ejecuta el manual en Jira, pero SOBRE
@@ -880,7 +880,7 @@ export async function failCommand(testCaseId = null, options = {}) {
     await appendGraphifyContextToCurrent(parentId, cwd).catch(() => false)
     await appendHistory(`[harness fail] revisión del fix pedida (ronda ${round}) para ${bugKey}`, cwd)
     const { maybeSpawnAgent: spawnReviewer } = await import('../agents/runner.js')
-    await spawnReviewer({ cwd, timeoutMs: WAIT_MS })
+    await spawnReviewer({ cwd, timeoutMs: WAIT_MS, role: 'reviewer', phase: 'review' })
   }
   const stageProgrammerRefix = async (findings) => {
     await writeCurrent(
@@ -898,7 +898,7 @@ export async function failCommand(testCaseId = null, options = {}) {
     await appendGraphifyContextToCurrent(parentId, cwd).catch(() => false)
     await appendHistory(`[harness fail] re-fix pedido para ${bugKey} (${findings.length} findings)`, cwd)
     const { maybeSpawnAgent: spawnRefix } = await import('../agents/runner.js')
-    await spawnRefix({ cwd, timeoutMs: WAIT_MS })
+    await spawnRefix({ cwd, timeoutMs: WAIT_MS, role: 'programador', phase: 'implementation' })
   }
   const waitForNewReview = async (base) => {
     const t0 = Date.now()

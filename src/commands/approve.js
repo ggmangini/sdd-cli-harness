@@ -370,7 +370,7 @@ export async function approveCommand(gate, options = {}, ticketId = null) {
 // ─── Contratos de core/docs ───────────────────────────────────────────────────
 // Gate 1/2 son las instancias de decisión. Gate 3 solo verifica el sello.
 async function enforceContracts(featureId, cwd, harness, { gate, final }) {
-  const { evaluateContracts } = await import('../gates/contractsGate.js')
+  const { evaluateContracts, pendingContractBlockers } = await import('../gates/contractsGate.js')
   const result = await evaluateContracts(featureId, cwd, { gate, harness, final })
   const required = result.modes.core === 'required' || result.modes.doc === 'required'
 
@@ -378,8 +378,17 @@ async function enforceContracts(featureId, cwd, harness, { gate, final }) {
     console.log(chalk.yellow(`  ⚠ ${warning}`))
   }
   if (result.pending?.core || result.pending?.doc) {
+    const blockers = pendingContractBlockers(result)
+    const primary = blockers[0] ?? {
+      kind: 'contracts',
+      decision: 'core_review',
+      summary: 'Contratos pendientes de resolución.',
+      details: [],
+      options: ['Resolver el contrato pendiente y re-correr el gate'],
+    }
+    const lines = []
     if (result.pending.core && result.core?.review?.conflicts?.length) {
-      const lines = [
+      lines.push(
         `# Current Task: Core Review Conflict`,
         ``,
         `**Ticket:** ${featureId}`,
@@ -391,14 +400,43 @@ async function enforceContracts(featureId, cwd, harness, { gate, final }) {
         '```',
         ``,
         `Resolvé con el leader/humano: editá el artefacto fuente o registrá un waiver, y re-corré el gate.`,
-      ]
-      await writeCurrent(SESSION_BEHAVIOR + lines.join('\n'), cwd).catch(() => {})
+      )
+    } else {
+      const title = primary.kind === 'doc_review' ? 'Doc Review Pending' : 'Core Review Pending'
+      lines.push(
+        `# Current Task: ${title}`,
+        ``,
+        `**Ticket:** ${featureId}`,
+        ``,
+        `## Motivo`,
+        ``,
+        primary.summary,
+        ``,
+      )
+      if ((primary.details ?? []).length > 0) {
+        lines.push('## Detalle', '', '```json', JSON.stringify(primary.details, null, 2), '```', '')
+      }
+      lines.push('## Siguiente paso')
+      for (const option of primary.options ?? []) lines.push(`- ${option}`)
     }
+    if (blockers.length > 1) {
+      lines.push('', '## Otros bloqueos', '')
+      for (const blocker of blockers.slice(1)) lines.push(`- [${blocker.kind}] ${blocker.summary}`)
+    }
+    await writeCurrent(SESSION_BEHAVIOR + lines.join('\n'), cwd).catch(() => {})
     printPendingCheckpoint({
       ticketId: featureId,
       reason: 'contracts_pending',
-      decision: 'core_review',
+      decision: primary.decision,
       artifact: `progress/${featureId}/state.json`,
+      summary: primary.summary,
+      blockers: blockers.map(blocker => ({
+        kind: blocker.kind,
+        decision: blocker.decision,
+        summary: blocker.summary,
+      })),
+      details: primary.details ?? [],
+      options: primary.options ?? [],
     })
     process.exitCode = 3
     return false
@@ -544,7 +582,7 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
     // seguir al agotar timeout)
     const matrixFiles = [`progress/${featureId}/qa_matrix.json`]
     const { maybeSpawnAgent: spawnQa } = await import('../agents/runner.js')
-    const spawnQaRes = await spawnQa({ cwd, timeoutMs: budgetMs(), expectFiles: matrixFiles, ticketId: featureId })
+    const spawnQaRes = await spawnQa({ cwd, timeoutMs: budgetMs(), expectFiles: matrixFiles, ticketId: featureId, role: 'qa' })
     if (!await waitForAgentFilesLoop(matrixFiles, cwd, budgetMs(), 'qa', { workerSpawned: spawnQaRes.spawned })) {
       console.log(chalk.cyan(`  Ejecuta el agente QA, luego corre: harness approve docs\n`))
       return
@@ -1013,7 +1051,7 @@ async function approveDocs(featureId, cwd, options = {}, harness = null) {
   const { harness: harnessConfig } = await loadConfig(cwd)
   const hasRunner = Boolean(harnessConfig.agents?.runner)
   if (hasRunner) {
-    const spawnProgRes = await maybeSpawnAgent({ cwd, timeoutMs: budgetMs(), expectFiles: [`progress/${featureId}/impl.json`], ticketId: featureId })
+    const spawnProgRes = await maybeSpawnAgent({ cwd, timeoutMs: budgetMs(), expectFiles: [`progress/${featureId}/impl.json`], ticketId: featureId, role: 'programador', phase: 'implementation' })
     if (await waitForAgentFilesLoop([`progress/${featureId}/impl.json`], cwd, budgetMs(), 'programador', { workerSpawned: spawnProgRes.spawned })) {
       const implValidation = await validateAgentOutput('programador', featureId, 0, cwd, { recordDefect: false })
       if (!implValidation.valid) {
@@ -1094,12 +1132,20 @@ export async function reviewIsCurrent(featureId, cwd) {
   // roto, el error accionable debe llegar al humano.
   const review = await readOutput('reviewer', featureId, cwd)
   if (!review?.approved) return false
+  const scopeMatches = async (stored) => {
+    if (!stored) return false
+    const current = await reviewScopeHash(featureId, cwd).catch(() => null)
+    if (current && current === stored) return true
+    // Compatibilidad con reviews legacy scope v1 (incluían arch_diff.md en el
+    // hash de producto). No reabre un review vigente por upgrade de CLI.
+    const legacy = await reviewScopeHash(featureId, cwd, { legacy: true }).catch(() => null)
+    return Boolean(legacy && legacy === stored)
+  }
   // H4: el fingerprint es el contenido revisado (archivos, specs, matriz y
   // arquitectura), no solo el contrato de impl.json. Un doc fuera de scope no
   // invalida; un cambio de contenido dentro del scope sí.
   if (review.scope_hash) {
-    const current = await reviewScopeHash(featureId, cwd).catch(() => null)
-    return Boolean(current && current === review.scope_hash)
+    return scopeMatches(review.scope_hash)
   }
   // A-17: si el review guardó la huella del impl que revisó, el mtime deja de
   // importar. El gate puede reescribir impl.json sin invalidar el review si el
@@ -1113,8 +1159,7 @@ export async function reviewIsCurrent(featureId, cwd) {
   // no necesita escribir campos internos y no hay deadlock.
   const snapshot = await readReviewSnapshot(featureId, cwd)
   if (!snapshot?.scope_hash) return false
-  const current = await reviewScopeHash(featureId, cwd).catch(() => null)
-  return Boolean(current && current === snapshot.scope_hash)
+  return scopeMatches(snapshot.scope_hash)
 }
 
 // Guarda en review.json la huella del impl que el reviewer aprobó. Se llama
@@ -1420,7 +1465,7 @@ async function approveTests(featureId, cwd, options = {}, harness = null) {
             ])
             process.exit(1)
           }
-          if (plan.create.length || plan.update.length) {
+          if (!postImplMatrix && (plan.create.length || plan.update.length)) {
             console.log(chalk.yellow(
               '  ⚠ La matriz cambió: actualiza impl.json con los IDs de qa_matrix.json. ' +
               'Si el gate lo pide, re-corre el programador.'
@@ -1742,17 +1787,24 @@ async function approveTests(featureId, cwd, options = {}, harness = null) {
 
   // Gate 1 ya creó los TCs y anotó qa_matrix.json con su ID. Gate 2 solo
   // ejecuta la máquina y marca los TCs; no crea ni hidrata IDs.
-  const { readQaValidation, instrumentSuspectCommands, probeSuspectCommands } = await import('../qa/qaValidation.js')
+  const {
+    readQaValidation,
+    instrumentSuspectCommands,
+    probeSuspectCommands,
+    probeSuspectNotice,
+  } = await import('../qa/qaValidation.js')
   const qaValidationArtifact = await readQaValidation(featureId, cwd).catch(() => null)
   const instrumentCommands = [...new Set([
     ...instrumentSuspectCommands(qaValidationArtifact),
     ...await probeSuspectCommands(featureId, cwd).catch(() => []),
   ])]
-  if (instrumentCommands.length > 0) {
-    console.log(chalk.yellow(
-      `  ⚠ ${instrumentCommands.length} check(s) fallaron en validación pre-implementación: ` +
-      'se tratarán como defecto de instrumento, no de producto.'
-    ))
+  const probeNotice = probeSuspectNotice({
+    commands: instrumentCommands,
+    artifact: qaValidationArtifact,
+  })
+  if (probeNotice) {
+    const paint = probeNotice.tone === 'warn' ? chalk.yellow : chalk.gray
+    console.log(paint(`  ${probeNotice.tone === 'warn' ? '⚠' : '○'} ${probeNotice.text}`))
   }
   if (hasPlaywright || n8nWorkflowsForTests.length || hasTestCmd || hasMatrixChecks) {
     const runFullChecks = options.full === true

@@ -229,7 +229,7 @@ if (_hasMd) {
   }
   console.log(chalk.cyan(`  Esperando a que complete progress/${ticketId}/discovery.json...\n`))
   const { maybeSpawnAgent: spawnDiscFix } = await import('../agents/runner.js')
-  const spawnDiscFixRes = await spawnDiscFix({ cwd, timeoutMs: budgetMs(), expectFiles: [`progress/${ticketId}/discovery.json`] })
+  const spawnDiscFixRes = await spawnDiscFix({ cwd, timeoutMs: budgetMs(), expectFiles: [`progress/${ticketId}/discovery.json`], ticketId, role: 'discovery', phase: 'discovery' })
   if (!await waitForAgentFilesLoop([`progress/${ticketId}/discovery.json`], cwd, budgetMs(), 'discovery', { workerSpawned: spawnDiscFixRes.spawned })) {
     console.log(chalk.cyan(`  Luego corre: harness start ${ticketId}\n`))
     return
@@ -495,7 +495,7 @@ console.log(chalk.gray(`  [harness] ruta fresh: sin estado ni archivos previos â
     }
     const discFiles = [`progress/${ticketId}/discovery.md`, `progress/${ticketId}/discovery.json`]
     const { maybeSpawnAgent: spawnDisc } = await import('../agents/runner.js')
-    const spawnDiscRes = await spawnDisc({ cwd, timeoutMs: budgetMs(), expectFiles: discFiles })
+    const spawnDiscRes = await spawnDisc({ cwd, timeoutMs: budgetMs(), expectFiles: discFiles, ticketId, role: 'discovery', phase: 'discovery' })
     if (!await waitForAgentFilesLoop(discFiles, cwd, budgetMs(), 'discovery', { workerSpawned: spawnDiscRes.spawned })) {
       console.log(chalk.cyan(`  Ejecuta el agente discovery, luego corre: harness start ${ticketId}\n`))
       return

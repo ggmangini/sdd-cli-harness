@@ -31,6 +31,12 @@ describe('spans de agente en la timeline', () => {
       expect(events[0].agent).toBe('qa')
       expect(events[1].agent).toBe('qa')
       expect(events[1].durationMs).not.toBeNull()
+      expect(events[0]).toMatchObject({
+        role: 'qa', phase: 'qa', outcome: 'running', source: 'cli-observer',
+      })
+      expect(events[1]).toMatchObject({
+        role: 'qa', phase: 'qa', outcome: 'no_worker', reason: 'no_worker', source: 'cli-observer',
+      })
     } finally {
       if (had) Object.defineProperty(process.stdin, 'isTTY', { value: previous, configurable: true })
       else delete process.stdin.isTTY

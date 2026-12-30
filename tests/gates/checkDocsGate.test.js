@@ -79,6 +79,23 @@ describe('checkDocsGate — G01 contexto Graphify parcial', () => {
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 
+  test('CLI-6: task que referencia path de otro ticket se rechaza en Gate 1', async () => {
+    const dir = fixture()
+    try {
+      writeFileSync(join(dir, 'harness.config.json'), JSON.stringify({
+        project: { source_paths: ['src/'] },
+      }))
+      writeFileSync(
+        join(dir, 'progress', 'P-1', 'specs', 'tasks.md'),
+        '# Tasks\n\n- [ ] T1: Editar `progress/OTRO-1/checks/verify.cjs` (traza: R1)\n'
+      )
+      const res = await checkDocsGate('P-1', dir)
+      expect(res.passed).toBe(false)
+      expect(res.errors.join(' ')).toContain('progress/OTRO-1/checks/verify.cjs')
+      expect(res.errors.join(' ')).toContain('fuera de la frontera')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
   test('CLI-1: read_only sólo se toma de metadata estructurada de discovery', async () => {
     const dir = fixture({ discovery: { read_only: true } })
     try {

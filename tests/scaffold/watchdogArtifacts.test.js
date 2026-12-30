@@ -1,4 +1,5 @@
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'fs'
+import { spawnSync } from 'child_process'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
@@ -34,6 +35,11 @@ describe('watchdog artifacts', () => {
       expect(plugin).toContain('ctx.event.subscribe')
       expect(plugin).toContain('createWatchdogPolicy')
       expect(plugin).toContain('ctx.session.interrupt')
+      expect(plugin).toContain('normalizeLifecycle')
+      expect(plugin).toContain('external-hook')
+      expect(plugin).toContain('external_untracked')
+      expect(plugin).toContain('session_id')
+      expect(plugin).toContain('role')
       expect(getOpenCodeWatchdogPlugin()).toBe(plugin)
 
       const policy = readFileSync(join(dir, WATCHDOG_POLICY), 'utf8')
@@ -42,6 +48,9 @@ describe('watchdog artifacts', () => {
 
       const hook = readFileSync(join(dir, CLAUDE_HOOK), 'utf8')
       expect(hook).toContain('claude-hook')
+      expect(hook).toContain('AGENT_EVENTS')
+      expect(hook).toContain('external-hook')
+      expect(hook).toContain('external_untracked')
 
       const settings = JSON.parse(readFileSync(join(dir, '.claude', 'settings.json'), 'utf8'))
       expect(settings.permissions.deny).toEqual(['Bash(rm -rf /)'])
@@ -95,6 +104,58 @@ describe('watchdog artifacts', () => {
     try {
       const check = await checkWatchdogArtifacts(dir)
       expect(check.missing).toEqual(expect.arrayContaining([WATCHDOG_POLICY, OPENCODE_PLUGIN, CLAUDE_HOOK]))
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('CLI-8: hook genérico emite agent.* con lifecycle y degrada a tool.* con external_untracked', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'watchdog-'))
+    try {
+      const written = await ensureWatchdogArtifacts(dir)
+      const env = { ...process.env, HARNESS_TICKET: 'P-1' }
+      const lifecycle = spawnSync(process.execPath, [written.hookPath, 'agent-end'], {
+        cwd: dir,
+        env,
+        input: JSON.stringify({
+          agent_type: 'qa',
+          session_id: 'child-1',
+          parent_session_id: 'parent-1',
+          duration_ms: 1500,
+        }),
+        encoding: 'utf8',
+      })
+      expect(lifecycle.status).toBe(0)
+      const tool = spawnSync(process.execPath, [written.hookPath, 'before'], {
+        cwd: dir,
+        env,
+        input: JSON.stringify({
+          tool_name: 'Task',
+          tool_input: { description: 'delegar' },
+        }),
+        encoding: 'utf8',
+      })
+      expect(tool.status).toBe(0)
+
+      const lines = readFileSync(join(dir, '.harness', 'telemetry', 'tools.jsonl'), 'utf8')
+        .trim().split('\n').map(line => JSON.parse(line))
+      expect(lines[0]).toMatchObject({
+        ticket: 'P-1',
+        role: 'qa',
+        session_id: 'child-1',
+        parent_session_id: 'parent-1',
+        event: 'agent.end',
+        outcome: 'ok',
+        duration_ms: 1500,
+        source: 'external-hook',
+      })
+      expect(lines[1]).toMatchObject({
+        source: 'claude-hook',
+        phase: 'before',
+        tool_name: 'Task',
+        external_untracked: true,
+        subagent: true,
+      })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
